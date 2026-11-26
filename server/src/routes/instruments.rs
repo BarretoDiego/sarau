@@ -204,12 +204,14 @@ pub async fn item_instrument(
                 json!({ "warnings": resolved.warnings }),
             ));
         }
+        let family = row.family();
+        let drums = family == "drums";
         Ok(json!({
             "itemId": row.item_id,
             "name": row.name,
-            "family": row.family(),
+            "family": family,
             "packId": row.pack_id,
-            "zones": resolved.zones.iter().map(|z| z.to_json()).collect::<Vec<_>>(),
+            "zones": resolved.zones.iter().map(|z| z.to_json(drums)).collect::<Vec<_>>(),
             "warnings": resolved.warnings,
         }))
     })

@@ -4,7 +4,8 @@
 //! Supported: headers `<control>` (`default_path`, `note_offset`, `octave_offset`), `<global>`,
 //! `<master>`, `<group>`, `<region>`; opcodes `sample`, `lokey`, `hikey`, `key`,
 //! `pitch_keycenter`, `lovel`, `hivel`, `tune`, `transpose`, `volume`, `seq_position`,
-//! `seq_length`; note names (`c4 = 60`, `c#4`, `db4`, `c-1 = 0`); `#define $VAR value` and
+//! `seq_length`, `lorand`, `hirand`, `loop_mode`, `loop_start`, `loop_end` (and the v1 spellings
+//! `loopmode`/`loopstart`/`loopend`); note names (`c4 = 60`, `c#4`, `db4`, `c-1 = 0`); `#define $VAR value` and
 //! `#include "file"` (through a loader callback, so the caller decides what can be read);
 //! `//` and `/* */` comments; Windows backslash paths; quoted values; sample paths with spaces
 //! (a value runs to the end of the line or to the next `opcode=`).
@@ -42,6 +43,17 @@ pub struct Region {
     pub seq_position: u32,
     /// Round-robin length (`seq_length`).
     pub seq_length: u32,
+    /// Random round-robin lower bound (`lorand`, 0.0–1.0).
+    pub rand_lo: f32,
+    /// Random round-robin upper bound (`hirand`).
+    pub rand_hi: f32,
+    /// `loop_mode` (`no_loop|one_shot|loop_continuous|loop_sustain`), with the SFZ default rule:
+    /// explicit value, else `loop_continuous` when the SFZ gives both loop points, else `no_loop`.
+    pub loop_mode: &'static str,
+    /// `loop_start` in sample frames.
+    pub loop_start: Option<u64>,
+    /// `loop_end` in sample frames.
+    pub loop_end: Option<u64>,
 }
 
 /// Result of [`parse`].
@@ -233,6 +245,11 @@ const KNOWN: &[&str] = &[
     "volume",
     "seq_position",
     "seq_length",
+    "lorand",
+    "hirand",
+    "loop_mode",
+    "loop_start",
+    "loop_end",
     "sw_last",
     "sw_default",
     "sw_lokey",
@@ -488,6 +505,13 @@ impl Parser<'_> {
                 _ => self.unknown(&name),
             },
             level => {
+                // SFZ v1 spellings of the loop opcodes.
+                let name = match name.as_str() {
+                    "loopmode" => "loop_mode".to_string(),
+                    "loopstart" => "loop_start".to_string(),
+                    "loopend" => "loop_end".to_string(),
+                    _ => name,
+                };
                 if !KNOWN.contains(&name.as_str()) {
                     self.unknown(&name);
                     return;
@@ -534,6 +558,28 @@ impl Parser<'_> {
                 self.warnings
                     .push_kind("valor inválido", format!("valor inválido: {name}={value}"));
                 default
+            }
+        }
+    }
+
+    fn float(&mut self, name: &str, value: &str, default: f32) -> f32 {
+        match parse_number(value) {
+            Some(v) => v as f32,
+            None => {
+                self.warnings
+                    .push_kind("valor inválido", format!("valor inválido: {name}={value}"));
+                default
+            }
+        }
+    }
+
+    fn frames(&mut self, name: &str, value: &str) -> Option<u64> {
+        match parse_number(value) {
+            Some(v) if v >= 0.0 => Some(v.round() as u64),
+            _ => {
+                self.warnings
+                    .push_kind("valor inválido", format!("valor inválido: {name}={value}"));
+                None
             }
         }
     }
@@ -620,6 +666,21 @@ impl Parser<'_> {
         let transpose = get("transpose").map_or(0, |v| self.int("transpose", v, 0));
         let seq_position = get("seq_position").map_or(1, |v| self.int("seq_position", v, 1));
         let seq_length = get("seq_length").map_or(1, |v| self.int("seq_length", v, 1));
+        let rand_lo = get("lorand").map_or(0.0, |v| self.float("lorand", v, 0.0));
+        let rand_hi = get("hirand").map_or(1.0, |v| self.float("hirand", v, 1.0));
+        let loop_start = get("loop_start").and_then(|v| self.frames("loop_start", v));
+        let loop_end = get("loop_end").and_then(|v| self.frames("loop_end", v));
+        let loop_mode = match get("loop_mode").map(str::trim) {
+            Some(m) => match LOOP_MODES.iter().find(|x| **x == m) {
+                Some(x) => *x,
+                None => {
+                    self.warnings
+                        .push_kind("valor inválido", format!("valor inválido: loop_mode={m}"));
+                    default_loop_mode(loop_start, loop_end)
+                }
+            },
+            None => default_loop_mode(loop_start, loop_end),
+        };
         let sw_last = get("sw_last").map(|v| self.note("sw_last", v, -1));
         let sw_default = get("sw_default").map(|v| self.note("sw_default", v, -1));
 
@@ -636,6 +697,11 @@ impl Parser<'_> {
                 volume,
                 seq_position: seq_position.max(1) as u32,
                 seq_length: seq_length.max(1) as u32,
+                rand_lo: rand_lo.clamp(0.0, 1.0),
+                rand_hi: rand_hi.clamp(0.0, 1.0),
+                loop_mode,
+                loop_start,
+                loop_end,
             },
             sw_last,
             sw_default,
@@ -695,6 +761,19 @@ impl Parser<'_> {
             regions,
             warnings: w.finish(),
         }
+    }
+}
+
+/// Valid `loop_mode` values.
+pub const LOOP_MODES: &[&str] = &["no_loop", "one_shot", "loop_continuous", "loop_sustain"];
+
+/// SFZ default without `loop_mode`: the sample's own loop decides; the server does not read audio,
+/// so loop points given in the SFZ stand for it.
+fn default_loop_mode(start: Option<u64>, end: Option<u64>) -> &'static str {
+    if start.is_some() && end.is_some() {
+        "loop_continuous"
+    } else {
+        "no_loop"
     }
 }
 
@@ -969,6 +1048,37 @@ mod tests {
         let r = &p.regions[0];
         assert_eq!((r.lokey, r.hivel, r.volume, r.tune), (0, 127, 0.0, 4));
         assert_eq!(p.warnings.len(), 3, "{:?}", p.warnings);
+    }
+
+    #[test]
+    fn rand_and_loop_opcodes_should_be_parsed_with_defaults() {
+        let p = parse_str(
+            "<group> loop_mode=one_shot <region> sample=a.wav lorand=0.25 hirand=0.5\n\
+             <group> <region> sample=b.wav loopstart=100 loopend=2000\n\
+             <region> sample=c.wav loop_start=5 loop_end=10 loop_mode=no_loop\n\
+             <region> sample=d.wav\n\
+             <region> sample=e.wav loopmode=sideways",
+        );
+        let r = &p.regions;
+        assert_eq!(
+            (r[0].rand_lo, r[0].rand_hi, r[0].loop_mode),
+            (0.25, 0.5, "one_shot")
+        );
+        assert_eq!((r[1].rand_lo, r[1].rand_hi), (0.0, 1.0));
+        assert_eq!(
+            (r[1].loop_mode, r[1].loop_start, r[1].loop_end),
+            ("loop_continuous", Some(100), Some(2000))
+        );
+        assert_eq!((r[2].loop_mode, r[2].loop_start), ("no_loop", Some(5)));
+        assert_eq!(
+            (r[3].loop_mode, r[3].loop_start, r[3].loop_end),
+            ("no_loop", None, None)
+        );
+        assert_eq!(r[4].loop_mode, "no_loop");
+        assert_eq!(
+            p.warnings,
+            vec!["valor inválido: loop_mode=sideways".to_string()]
+        );
     }
 
     #[test]

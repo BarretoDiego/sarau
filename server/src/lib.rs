@@ -14,6 +14,7 @@ pub mod catalog;
 pub mod config;
 pub mod db;
 pub mod demo;
+pub mod drums;
 pub mod error;
 pub mod http;
 pub mod ingest;

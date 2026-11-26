@@ -1,7 +1,7 @@
 //! Parses an `.sfz` and prints its zones, optionally resolving samples against a pack listing.
 //!
 //! ```text
-//! cargo run --example sfz_probe -- <file.sfz> [<pack.json> <sfz path inside the pack>] [--zones]
+//! cargo run --example sfz_probe -- <file.sfz> [<pack.json> <sfz path inside the pack>] [--zones] [--drums]
 //! ```
 //! `pack.json` is `[[path, sha256, size, type], …]` (e.g. from `GET /v1/packs/{id}/manifest`).
 //! Without it, every sample is assumed present next to the SFZ (pure parser check).
@@ -14,6 +14,7 @@ use sarau_server::sfz;
 fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let show_zones = args.iter().any(|a| a == "--zones");
+    let drums = args.iter().any(|a| a == "--drums");
     let pos: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
     let Some(sfz_file) = pos.first() else {
         return Err(
@@ -92,13 +93,46 @@ fn main() -> Result<(), String> {
     keys.sort_unstable();
     keys.dedup();
     let rr = r.zones.iter().filter(|z| z.seq_length > 1).count();
-    println!("distinct key bounds: {keys:?}; seq round-robin zones: {rr}");
+    let rand = r
+        .zones
+        .iter()
+        .filter(|z| z.rand_lo > 0.0 || z.rand_hi < 1.0)
+        .count();
+    let looped: Vec<_> = r
+        .zones
+        .iter()
+        .filter(|z| z.loop_start.is_some() || z.loop_mode != "no_loop")
+        .collect();
+    println!(
+        "distinct key bounds: {keys:?}; round-robin zones: seq={rr} rand={rand}; looped zones: {} (with loop points: {})",
+        looped.len(),
+        looped.iter().filter(|z| z.loop_start.is_some() && z.loop_end.is_some()).count()
+    );
+    let mut modes = std::collections::BTreeMap::new();
+    for z in &r.zones {
+        *modes.entry(z.loop_mode).or_insert(0usize) += 1;
+    }
+    println!("loopMode: {modes:?}");
+    if drums {
+        let mut by_piece = std::collections::BTreeMap::new();
+        for z in &r.zones {
+            let e = by_piece
+                .entry(z.piece)
+                .or_insert((0usize, std::collections::BTreeSet::new()));
+            e.0 += 1;
+            e.1.insert(z.lokey);
+        }
+        for p in sarau_server::drums::PIECES {
+            let (n, keys) = by_piece.get(p).cloned().unwrap_or_default();
+            println!("piece {p:<10} zones={n:<4} keys={keys:?}");
+        }
+    }
     for w in &r.warnings {
         println!("warning: {w}");
     }
     if show_zones {
         for z in &r.zones {
-            println!("{}", z.to_json());
+            println!("{}", z.to_json(drums));
         }
     }
     Ok(())

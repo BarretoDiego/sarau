@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
+use crate::drums;
 use crate::sfz::{self, dir_of, join_in_pack, Warnings};
 
 /// Instrument families (the server is the only source of truth for them).
@@ -285,11 +286,23 @@ pub struct Zone {
     pub seq_position: u32,
     /// Round-robin length.
     pub seq_length: u32,
+    /// `lorand`.
+    pub rand_lo: f32,
+    /// `hirand`.
+    pub rand_hi: f32,
+    /// `loop_mode` after the SFZ default rule.
+    pub loop_mode: &'static str,
+    /// `loop_start` (frames).
+    pub loop_start: Option<u64>,
+    /// `loop_end` (frames).
+    pub loop_end: Option<u64>,
+    /// Drum piece guessed from the sample path / GM note (emitted only for `family = drums`).
+    pub piece: &'static str,
 }
 
 impl Zone {
-    /// Contract JSON (`seqPosition`/`seqLength` are additive extras).
-    pub fn to_json(&self) -> Value {
+    /// Contract JSON. `piece` is set only when `drums` (the instrument's family is `drums`).
+    pub fn to_json(&self, drums: bool) -> Value {
         json!({
             "itemId": self.item_id,
             "sha256": self.sha256,
@@ -304,6 +317,12 @@ impl Zone {
             "gainDb": self.gain_db,
             "seqPosition": self.seq_position,
             "seqLength": self.seq_length,
+            "randLo": self.rand_lo,
+            "randHi": self.rand_hi,
+            "loopMode": self.loop_mode,
+            "loopStart": self.loop_start,
+            "loopEnd": self.loop_end,
+            "piece": if drums { Some(self.piece) } else { None },
         })
     }
 }
@@ -388,6 +407,7 @@ pub fn resolve_sfz(
     let mut zones = Vec::with_capacity(parsed.regions.len());
     let mut referenced = HashSet::new();
     let mut resolved = HashSet::new();
+    let mut zone_samples: Vec<&str> = Vec::with_capacity(parsed.regions.len());
     for r in &parsed.regions {
         referenced.insert(r.sample.as_str());
         if r.sample.starts_with('*') {
@@ -423,7 +443,22 @@ pub fn resolve_sfz(
             gain_db: r.volume,
             seq_position: r.seq_position,
             seq_length: r.seq_length,
+            rand_lo: r.rand_lo,
+            rand_hi: r.rand_hi,
+            loop_mode: r.loop_mode,
+            loop_start: r.loop_start,
+            loop_end: r.loop_end,
+            piece: "other",
         });
+        zone_samples.push(r.sample.as_str());
+    }
+    let keyed: Vec<(&str, u8)> = zone_samples
+        .iter()
+        .zip(&zones)
+        .map(|(s, z)| (*s, z.lokey))
+        .collect();
+    for (z, p) in zones.iter_mut().zip(drums::pieces(&keyed)) {
+        z.piece = p;
     }
     Resolved {
         regions: parsed.regions.len(),
@@ -661,6 +696,12 @@ mod tests {
             gain_db: 0.0,
             seq_position: 1,
             seq_length: 1,
+            rand_lo: 0.0,
+            rand_hi: 1.0,
+            loop_mode: "no_loop",
+            loop_start: None,
+            loop_end: None,
+            piece: "other",
         };
         let r = Resolved {
             zones: vec![

@@ -833,7 +833,7 @@ const PIANO_SFZ: &str = "// Test piano\n\
 <global> ampeg_release=0.4\n\
 <group> lovel=1 hivel=$SOFT volume=-3\n\
 <region> sample=C4 soft.WAV lokey=c4 hikey=d4 pitch_keycenter=c4\n\
-<region> sample=D4.wav key=e4 tune=-10 transpose=1\n\
+<region> sample=D4.wav key=e4 tune=-10 transpose=1 loop_start=100 loop_end=4000\n\
 <group> lovel=65 hivel=127\n\
 <region> sample=C4 soft.WAV key=60\n\
 <region> sample=../../../etc/passwd key=70\n";
@@ -939,10 +939,20 @@ async fn instruments_should_resolve_sfz_zones_from_an_imported_pack() {
         json!({
             "itemId": c4_id, "sha256": sha_hex(&c4), "bytes": c4.len(), "container": "wav",
             "lokey": 60, "hikey": 62, "rootKey": 60, "lovel": 1, "hivel": 64,
-            "tuneCents": 0, "gainDb": -3.0, "seqPosition": 1, "seqLength": 1
+            "tuneCents": 0, "gainDb": -3.0, "seqPosition": 1, "seqLength": 1,
+            "randLo": 0.0, "randHi": 1.0, "loopMode": "no_loop", "loopStart": null,
+            "loopEnd": null, "piece": null
         })
     );
     assert_eq!(zones[1]["sha256"], sha_hex(&d4).as_str());
+    assert_eq!(
+        (
+            &zones[1]["loopMode"],
+            &zones[1]["loopStart"],
+            &zones[1]["loopEnd"]
+        ),
+        (&json!("loop_continuous"), &json!(100), &json!(4000))
+    );
     assert_eq!(
         (
             zones[1]["lokey"].as_u64(),
@@ -1022,7 +1032,8 @@ async fn instruments_should_resolve_sfz_zones_from_an_imported_pack() {
 async fn sfz_without_resolvable_regions_should_be_422_until_its_samples_arrive() {
     let h = harness().await;
     let (token, _) = h.pair("Mac").await;
-    let sfz = "<region> key=36 sample=kick.wav\n<region> key=38 sample=../../etc/passwd";
+    let sfz = "<region> key=36 sample=kick.wav lorand=0 hirand=0.5 loop_mode=one_shot\n\
+               <region> key=38 sample=../../etc/passwd";
     let report = import_zip(
         &h,
         &token,
@@ -1084,6 +1095,9 @@ async fn sfz_without_resolvable_regions_should_be_422_until_its_samples_arrive()
     assert_eq!(body["family"], "drums");
     assert_eq!(body["zones"].as_array().unwrap().len(), 1);
     assert_eq!(body["zones"][0]["lokey"], 36);
+    assert_eq!(body["zones"][0]["piece"], "kick");
+    assert_eq!(body["zones"][0]["randHi"], 0.5);
+    assert_eq!(body["zones"][0]["loopMode"], "one_shot");
     let list = h
         .call(Method::GET, "/v1/instruments", Some(&token), None)
         .await
