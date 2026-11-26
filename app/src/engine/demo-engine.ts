@@ -3,7 +3,7 @@ import { beatsToSecs, clamp, crossfaderGains, faderGain, syncRatio } from './mix
 import type {
   BandPeaks, CrossfaderCurve, CueRouting, DeckIndex, DeckSnapshot, EngineListener, EngineSnapshot, HotCueIndex,
   AppEngine, InstrumentVoiceId, InstrumentZone, LoopState, NoteRepeatDivision, PadBank, PadIndex, PreviewOptions,
-  PreviewState, RecordingResult, RecordingState, SampleRegion, TrackSource, VoiceTweak,
+  PreviewState, RecordingEnded, RecordingResult, RecordingState, SampleRegion, TrackSource, VoiceTweak,
 } from './types.ts';
 import { previewKey, recordingFileName } from './types.ts';
 
@@ -90,6 +90,7 @@ export class DemoEngine implements AppEngine {
   private previewListeners = new Set<(state: PreviewState) => void>();
   private recording: (NonNullable<RecordingState> & { clockStart: number }) | null = null;
   private recordingListeners = new Set<(state: RecordingState) => void>();
+  private recordingEndedListeners = new Set<(ended: RecordingEnded) => void>();
 
   constructor(options: DemoEngineOptions = {}) {
     this.intervalMs = options.intervalMs ?? 16;
@@ -293,22 +294,29 @@ export class DemoEngine implements AppEngine {
   startRecording(label = 'master'): Promise<{ path: string }> {
     if (this.recording) return Promise.reject(new Error('Já existe uma gravação em curso.'));
     const path = `demo://recordings/${recordingFileName(label, new Date(this.now()))}`;
-    this.recording = { startedAt: this.now(), path, clockStart: this.clockSecs };
+    this.recording = { startedAt: this.now(), path, label, clockStart: this.clockSecs };
     this.notifyRecording();
     return Promise.resolve({ path });
   }
 
-  stopRecording(): Promise<RecordingResult> {
+  stopRecording(path?: string): Promise<RecordingResult> {
     const current = this.recording;
     if (!current) return Promise.reject(new Error('Nenhuma gravação em curso.'));
+    if (path !== undefined && current.path !== path) return Promise.reject(new Error('A gravação em curso é outra.'));
     this.recording = null;
     this.notifyRecording();
     const durationSecs = Math.max(this.clockSecs - current.clockStart, (this.now() - current.startedAt) / 1000);
-    return Promise.resolve({ path: current.path, durationSecs, bytes: Math.round(durationSecs * 48_000 * 2 * 3) + 44 });
+    return Promise.resolve({ path: current.path, durationSecs, bytes: Math.round(durationSecs * 48_000 * 2 * 3) + 44, overruns: 0, limitReached: false });
   }
 
   getRecording(): RecordingState {
-    return this.recording ? { startedAt: this.recording.startedAt, path: this.recording.path } : null;
+    return this.recording ? { startedAt: this.recording.startedAt, path: this.recording.path, label: this.recording.label } : null;
+  }
+
+  /** A demonstração não grava nada, então nenhuma gravação termina sozinha. */
+  subscribeRecordingEnded(listener: (ended: RecordingEnded) => void): () => void {
+    this.recordingEndedListeners.add(listener);
+    return () => { this.recordingEndedListeners.delete(listener); };
   }
 
   subscribeRecording(listener: (state: RecordingState) => void): () => void {
@@ -345,6 +353,7 @@ export class DemoEngine implements AppEngine {
     this.listeners.clear();
     this.previewListeners.clear();
     this.recordingListeners.clear();
+    this.recordingEndedListeners.clear();
   }
 
   /** Avança a simulação `dtSecs` segundos (o timer chama isto; os testes chamam direto). */
@@ -440,7 +449,7 @@ export class DemoEngine implements AppEngine {
     if (this.preview) master = Math.max(master, 0.45 + 0.2 * Math.abs(Math.sin((this.clockSecs - this.preview.startedAt) * 7)));
     return {
       decks, masterVu: clamp(master * this.masterVolume, 0, 1), cueVu: clamp(cue * this.cueVolume, 0, 1), crossfader: this.crossfader, xruns: 0,
-      previewing: this.previewState, recording: this.recording ? { startedAt: this.recording.startedAt, path: this.recording.path } : null,
+      previewing: this.previewState, recording: this.getRecording(),
     };
   }
 }

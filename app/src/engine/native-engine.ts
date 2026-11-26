@@ -36,5 +36,9 @@ export function recordingsDir(): string {
 }
 
 export function createNativeEngine(mod: NativeSarauModule): AppEngine {
-  return withInstrumentApi(createNativeSarauEngine(mod), createNativeInstrumentApi(mod), createNativeRecordingApi(mod, { recordingsDir }));
+  const recording = createNativeRecordingApi(mod, { recordingsDir });
+  return {
+    ...withInstrumentApi(createNativeSarauEngine(mod), createNativeInstrumentApi(mod), recording),
+    subscribeRecordingEnded: recording.subscribeRecordingEnded,
+  };
 }

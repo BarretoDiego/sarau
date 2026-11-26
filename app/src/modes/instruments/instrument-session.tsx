@@ -1,15 +1,17 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AppState } from 'react-native';
+import { AccessibilityInfo, AppState } from 'react-native';
 import type { EngineEvent } from '../../../modules/sarau-engine';
 import { DEMO_MODE } from '../../config/env';
 import { useEngine } from '../../engine';
 import { loadNativeModule, outputChangeStoppedPlayback } from '../../engine/native-engine';
 import { useRouter } from '../../nav/router';
+import { alertRecordingSaved } from '../../ui/record-button';
 import { DrumTakeEvents } from './drum-take';
 import {
   finishTake, InstrumentCueQueue, instrumentHits, instrumentPad, instrumentReplayStatus, type InstrumentNote,
   type InstrumentPlayback, type InstrumentReplay, type InstrumentTake, type InstrumentVoice, type RecordedNote,
 } from './instrument-playback';
+import { TakeAudio, type TakeAudioStart } from './take-audio';
 
 type KitState = 'idle' | 'loading' | 'ready' | 'failed' | 'demo' | 'unavailable';
 type Capture = {
@@ -23,6 +25,13 @@ type InstrumentsSession = {
   audio: InstrumentPlayback;
   error: string | null;
   recording: boolean;
+  /**
+   * Áudio da tomada em curso: `recording` (a tomada grava o master; `path` é o arquivo), `midi-only`
+   * (outra gravação já estava em curso e segue intacta), `failed`, ou null antes de o motor responder.
+   */
+  takeAudio: TakeAudioStart | null;
+  /** Início/fim do áudio da tomada em andamento: o botão da tomada espera. */
+  takeBusy: boolean;
   toggleRecording(bpm?: number): void;
   take: InstrumentTake | null;
   playingTake: boolean;
@@ -55,6 +64,9 @@ export function InstrumentSessionProvider({ children }: { children: ReactNode })
   const [kit, setKit] = useState<KitState>(native ? 'idle' : DEMO_MODE ? 'demo' : 'unavailable');
   const [error, setError] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
+  const [takeAudio, setTakeAudio] = useState<TakeAudioStart | null>(null);
+  const [takeBusy, setTakeBusy] = useState(false);
+  const takeAudioRecorder = useMemo(() => new TakeAudio(engine, 'instrumentos', setTakeBusy), [engine]);
   const [take, setTake] = useState<InstrumentTake | null>(null);
   const [playingTake, setPlayingTake] = useState(false);
   const [takeError, setTakeError] = useState<string | null>(null);
@@ -72,7 +84,18 @@ export function InstrumentSessionProvider({ children }: { children: ReactNode })
   activeRoute.current = route;
   const previousRoute = useRef(route);
 
+  /** Para só o áudio que a tomada iniciou (nunca uma gravação do DJ ou de outro modo). */
+  const stopTakeAudio = useCallback(() => {
+    setTakeAudio(null);
+    if (!takeAudioRecorder.path && !takeAudioRecorder.busy) return;
+    void takeAudioRecorder.stop().then(result => { if (result) alertRecordingSaved(result); }, () => {
+      // O módulo nativo já pode tê-la finalizado (segundo plano): o aviso vem do indicador global.
+    });
+  }, [takeAudioRecorder]);
+
+  /** Fecha a tomada: o MIDI e o áudio que ela gravou terminam juntos (botão, troca de tela, segundo plano, saída perdida). */
   const finishRecording = useCallback(() => {
+    stopTakeAudio();
     const current = capture.current;
     if (!current) return;
     capture.current = null;
@@ -85,7 +108,7 @@ export function InstrumentSessionProvider({ children }: { children: ReactNode })
       setTake({ id: ++takeNumber.current, createdAt: Date.now(), bpm: current.bpm, notes });
     }
     setRecording(false);
-  }, [native]);
+  }, [native, stopTakeAudio]);
 
   const startDrumRun = useCallback((schedule: (run: string) => boolean) => {
     if (activeRoute.current !== 'instruments' || drumRun.current) return null;
@@ -285,6 +308,8 @@ export function InstrumentSessionProvider({ children }: { children: ReactNode })
   ), [queue]);
 
   const toggleRecording = useCallback((bpm = 120) => {
+    // Um toque duplo antes de o motor confirmar o áudio não dessincroniza MIDI e WAV.
+    if (takeAudioRecorder.busy) return;
     if (capture.current) { finishRecording(); return; }
     if (activeRoute.current !== 'instruments' || kit !== 'ready' || replaying.current !== null) return;
     const snapshot = native?.snapshot();
@@ -294,12 +319,24 @@ export function InstrumentSessionProvider({ children }: { children: ReactNode })
     }
     const drums = new DrumTakeEvents(snapshot.frame, snapshot.sampleRate);
     if (drumRun.current) drums.start(drumRun.current, snapshot.frame);
-    capture.current = {
+    const started: Capture = {
       startFrame: snapshot.frame, sampleRate: snapshot.sampleRate, bpm: Number.isFinite(bpm) && bpm > 0 ? bpm : 120,
       notes: [], held: new Map(), drums,
     };
+    capture.current = started;
     setRecording(true);
-  }, [finishRecording, kit, native]);
+    setTakeAudio(null);
+    // O áudio só começa depois que o MIDI começou, e só se nenhuma outra gravação estiver em curso.
+    void takeAudioRecorder.start().then(result => {
+      if (capture.current !== started) return; // a tomada já terminou: `finishRecording` parou o áudio na fila
+      setTakeAudio(result);
+      if (result.kind === 'midi-only') {
+        AccessibilityInfo.announceForAccessibility('A tomada grava só o MIDI. A gravação de áudio em curso continua.');
+      } else if (result.kind === 'failed') {
+        setError(`A tomada grava só o MIDI: ${result.message}`);
+      }
+    });
+  }, [finishRecording, kit, native, takeAudioRecorder]);
 
   const playTake = useCallback(() => {
     if (activeRoute.current !== 'instruments' && activeRoute.current !== 'studio') return;
@@ -336,8 +373,8 @@ export function InstrumentSessionProvider({ children }: { children: ReactNode })
   const audio = useMemo(() => ({
     enabled: (kit === 'ready' || kit === 'demo') && !playingTake, noteOn, noteOff, playNotes, startDrumRun, endDrumRun, stop,
   }), [endDrumRun, kit, noteOn, noteOff, playNotes, playingTake, startDrumRun, stop]);
-  const value = useMemo(() => ({ kit, prepare, audio, error, recording, toggleRecording, take, playingTake, takeError, playTake }),
-    [audio, error, kit, playTake, playingTake, prepare, recording, take, takeError, toggleRecording]);
+  const value = useMemo(() => ({ kit, prepare, audio, error, recording, takeAudio, takeBusy, toggleRecording, take, playingTake, takeError, playTake }),
+    [audio, error, kit, playTake, playingTake, prepare, recording, take, takeAudio, takeBusy, takeError, toggleRecording]);
   return <InstrumentsContext.Provider value={value}>{children}</InstrumentsContext.Provider>;
 }
 

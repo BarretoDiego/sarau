@@ -5,7 +5,7 @@ import { ActivityIndicator, Platform, ScrollView, StyleSheet, Text, View, useWin
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from '../../nav/router';
 import { ControlButton, Fader, Segmented } from '../../ui/controls';
-import { useMasterRecorder } from '../../ui/record-button';
+import { useMasterRecording } from '../../ui/record-button';
 import { usePaletteFor } from '../../ui/cover';
 import { Screen, TopBar } from '../../ui/screen';
 import { Sheet } from '../../ui/sheet';
@@ -23,6 +23,7 @@ import { useInstrumentSounds } from './instrument-sounds';
 import { stringVoicing } from './melodic-theory';
 import { SoundBrowser } from './SoundBrowser';
 import type { SoundOption, SoundSlot } from './sound-catalog';
+import type { TakeAudioStart } from './take-audio';
 import { SoundButton, ToneControls } from './SoundControls';
 
 /** Prévia de um timbre sintetizado: uma frase curta na própria voz (só quando ela é a voz em uso). */
@@ -56,13 +57,11 @@ export function InstrumentsScreen() {
   const [showTempo, setShowTempo] = useState(false);
   const [showTake, setShowTake] = useState(false);
   const artwork = usePaletteFor(ARTWORK[instrument]);
-  const { kit, prepare, audio, error, recording, toggleRecording, take, playingTake, playTake } = useInstruments();
-  const master = useMasterRecorder('instrumentos');
-  // A tomada grava o MIDI (Estúdio) e o áudio do master (Ajustes → Gravações) juntos.
-  const toggleTake = (tempo: number) => {
-    toggleRecording(tempo);
-    void (recording ? master.stop() : master.start());
-  };
+  const { kit, prepare, audio, error, recording, takeAudio, takeBusy, toggleRecording, take, playingTake, playTake } = useInstruments();
+  // A tomada grava o MIDI (Estúdio) e, se nenhuma outra gravação estiver em curso, o áudio do
+  // master (Ajustes → Gravações); a sessão para os dois juntos.
+  const master = useMasterRecording();
+  const takeStatus = recording ? takeStatusText(takeAudio, master?.path ?? null) : null;
   const library = useLibrary();
   const kitReady = kit === 'ready' || kit === 'demo';
   const sounds = useInstrumentSounds(kitReady);
@@ -105,9 +104,9 @@ export function InstrumentsScreen() {
   const actions = <View style={[styles.actions, stackedActions && styles.stackedActions]}>
     <ControlButton label={`Ajustar andamento, ${bpm} BPM`} icon="metronome" text={compact ? String(bpm) : `${bpm} BPM`}
       onPress={() => setShowTempo(true)} />
-    <ControlButton label={recording ? 'Finalizar gravação' : 'Gravar tomada'} icon={recording ? 'stop' : 'record'}
+    <ControlButton label={recording ? 'Finalizar tomada' : 'Gravar tomada'} icon={recording ? 'stop' : 'record'}
       text={compact ? undefined : recording ? 'Finalizar' : 'Gravar'} color={theme.danger}
-      disabled={kit !== 'ready' || playingTake} active={recording} onPress={() => toggleTake(bpm)} />
+      disabled={kit !== 'ready' || playingTake || takeBusy} active={recording} onPress={() => toggleRecording(bpm)} />
     {take ? <ControlButton label="Abrir tomada MIDI" icon="library"
       active={playingTake} onPress={() => setShowTake(true)} /> : null}
   </View>;
@@ -122,7 +121,7 @@ export function InstrumentsScreen() {
         {actions}
       </GlassSurface> : <TopBar title="Instrumentos" compact={compact}
         stackedActions={stackedActions}
-        subtitle={recording ? 'Gravando a tomada' : kit === 'demo' ? 'Demonstração sem áudio' : undefined}
+        subtitle={takeStatus?.short ?? (kit === 'demo' ? 'Demonstração sem áudio' : undefined)}
         right={actions} />}
       <ScrollView ref={instrumentScroll} keyboardShouldPersistTaps="handled" style={{ marginBottom: insets.bottom }} contentContainerStyle={[styles.content, {
         paddingLeft: insets.left + 12, paddingRight: insets.right + 12, paddingBottom: 16,
@@ -138,6 +137,7 @@ export function InstrumentsScreen() {
           {kit === 'failed' ? <ControlButton label="Tentar carregar os timbres novamente" text="Tentar novamente" onPress={prepare} /> : null}
         </View> : null}
         {error ? <Text accessibilityLiveRegion="polite" style={[styles.error, { color: theme.danger }]}>{error}</Text> : null}
+        {takeStatus?.note ? <Text accessibilityLiveRegion="polite" style={[styles.error, { color: theme.muted }]}>{takeStatus.note}</Text> : null}
         {INSTRUMENTS.map(({ id }) => {
           const visible = id === instrument;
           const playing = active && visible;
@@ -189,6 +189,17 @@ export function InstrumentsScreen() {
       </Sheet> : null}
     </Screen>
   );
+}
+
+/** Estado da tomada em curso: subtítulo curto e, quando ela grava só o MIDI, uma nota explicando. */
+function takeStatusText(audio: TakeAudioStart | null, masterPath: string | null): { short: string; note?: string } {
+  if (!audio) return { short: 'Gravando a tomada' };
+  if (audio.kind === 'recording' && audio.path === masterPath) return { short: 'Gravando a tomada (MIDI e áudio)' };
+  if (audio.kind === 'midi-only') {
+    return { short: 'Gravando só o MIDI', note: 'Outra gravação de áudio já estava em curso: a tomada grava só o MIDI e não mexe nela.' };
+  }
+  if (audio.kind === 'failed') return { short: 'Gravando só o MIDI' };
+  return { short: 'Gravando só o MIDI', note: 'O áudio da tomada foi parado; o MIDI continua gravando até Finalizar.' };
 }
 
 export function InstrumentTakeCard({ onStudio, showTitle = true }: { onStudio?: () => void; showTitle?: boolean }) {

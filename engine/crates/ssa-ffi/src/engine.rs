@@ -485,7 +485,7 @@ impl SsaEngine {
             Action::RecordStart { path, format } => {
                 Shared::record_start(&self.shared, path, format)
             }
-            Action::RecordStop => self.shared.record_stop(),
+            Action::RecordStop(reason) => self.shared.record_stop(reason),
         }
     }
 

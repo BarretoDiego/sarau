@@ -1,4 +1,4 @@
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
 
@@ -129,15 +129,18 @@ impl WavStreamWriter {
     /// Most frames a RIFF file can hold at this format (data chunk ≤ 4 GiB).
     pub const MAX_FRAMES: u64 = (u32::MAX as u64 - STREAM_HEADER_LEN) / STREAM_BLOCK_ALIGN as u64;
 
-    /// Creates (truncates) `path` and writes the header.
+    /// Creates `path` and writes the header. Never overwrites: an existing file is an error, so
+    /// a new take can't truncate an earlier one that happens to have the same name.
     ///
     /// # Errors
-    /// [`MediaError::InvalidInput`] for a zero sample rate, [`MediaError::Io`] on failure.
+    /// [`MediaError::InvalidInput`] for a zero sample rate, [`MediaError::Io`] on failure
+    /// (`AlreadyExists` when `path` exists).
     pub fn create(path: &Path, sample_rate: u32) -> Result<Self, MediaError> {
         if sample_rate == 0 {
             return Err(MediaError::InvalidInput("sample rate is 0".into()));
         }
-        let mut file = BufWriter::with_capacity(1 << 16, File::create(path)?);
+        let file = OpenOptions::new().write(true).create_new(true).open(path)?;
+        let mut file = BufWriter::with_capacity(1 << 16, file);
         file.write_all(b"RIFF")?;
         file.write_all(&0u32.to_le_bytes())?;
         file.write_all(b"WAVE")?;
@@ -288,6 +291,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ssa-wav-stream-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("rec.wav");
+        std::fs::remove_file(&path).ok();
         let mut w = WavStreamWriter::create(&path, 44_100).unwrap();
         let samples: Vec<f32> = (0..2_000)
             .map(|i| ((i as f32) * 0.01).sin() * 0.7)
@@ -302,6 +306,22 @@ mod tests {
         for (i, (l, r)) in decoded.left.iter().zip(&decoded.right).enumerate() {
             assert!((l - samples[2 * i]).abs() < 2e-7 && (r - samples[2 * i + 1]).abs() < 2e-7);
         }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    #[expect(clippy::unwrap_used, reason = "test")]
+    fn stream_writer_never_overwrites_an_existing_file() {
+        let dir = std::env::temp_dir().join(format!("ssa-wav-exists-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("take.wav");
+        std::fs::write(&path, b"earlier take").unwrap();
+        let err = WavStreamWriter::create(&path, 48_000).unwrap_err();
+        assert!(
+            matches!(&err, MediaError::Io(e) if e.kind() == std::io::ErrorKind::AlreadyExists),
+            "{err:?}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"earlier take");
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -89,6 +89,14 @@ Sem Vitrola pareado, `song=` resolve para uma faixa de demonstração estável, 
   - Alvos de toque ≥ 44 pt.
   - "Reduzir transparência" troca o vidro por superfícies opacas (`GlassSurface` do Vitrola).
 
+## Gravação do master
+
+- **O que grava:** o botão Gravar dos modos grava o master pós-limitador em WAV 24-bit (`recordings/sarau-<modo>-<yyyyMMdd-HHmmss-SSS>.wav` nos documentos do app). O nome tem milissegundos e o motor abre o arquivo com `create_new`: uma gravação nunca sobrescreve outra. A lista fica em Ajustes → Gravações; o arquivo que está sendo gravado aparece como "Gravando…", sem compartilhar nem apagar.
+- **Entre modos:** a gravação continua ao trocar de tela (o master é um só), mas nunca fica escondida. Nos modos com botão Gravar (DJ, Pads, Estúdio, Código) o botão fica vermelho com o tempo; nas outras telas (Início, Ajustes, Conexões, Instrumentos) uma faixa fixa no topo mostra modo, tempo e Parar (`src/ui/recording-indicator.tsx`). O ponto vermelho só pulsa sem "Reduzir movimento".
+- **Tomada dos Instrumentos:** grava o MIDI e, se nenhuma outra gravação estiver em curso, também o áudio do master. A tomada só para o áudio que ela iniciou (pelo caminho do arquivo) e para MIDI e áudio juntos ao Finalizar, ao trocar de tela, ao perder a saída e no segundo plano. Com outra gravação em curso (um set do DJ, por exemplo), a tomada grava só o MIDI, diz isso na tela e não mexe na outra gravação (`src/modes/instruments/take-audio.ts`).
+- **Segundo plano:** não há serviço em primeiro plano no Android e o app silencia o áudio ao sair da tela, então gravar ali só juntaria silêncio. Os módulos nativos (Android `OnActivityEntersBackground`, iOS `OnAppEntersBackground`) mandam `recordStop` com `reason: "background"`; o WAV é finalizado e, quando o app volta, um aviso diz o que foi salvo.
+- **Eventos:** `recordStopped`/`recordFailed` são casados pelo `job` (e pelo caminho), então um evento atrasado de uma gravação antiga não mexe na atual. `overruns` (trechos perdidos) e `limitReached` (limite de 4 GiB do WAV) aparecem no alerta "Gravação salva".
+
 ## Modo Código
 
 - **Uma árvore, duas vistas:** o código (DSL estilo Strudel em `src/code/dsl.ts`) e os nós editam a mesma AST JSON `{schema:1, root}` do `ssa-pattern` (tipos espelhados em `src/code/ast.ts`, campos e tags idênticos ao serde).

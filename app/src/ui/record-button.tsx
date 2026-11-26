@@ -1,30 +1,36 @@
 import { File } from 'expo-file-system';
 import { isAvailableAsync, shareAsync } from 'expo-sharing';
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Alert, Platform } from 'react-native';
 import { useEngine } from '../engine';
-import type { RecordingState } from '../engine/types';
+import type { AppEngine, RecordingResult, RecordingState } from '../engine/types';
 import { ControlButton } from './controls';
+import { formatElapsed, recordingSavedMessage, spokenElapsed } from './recording-text';
 
-const RECORD_RED = '#d92d3a';
+export { formatElapsed } from './recording-text';
 
-/** `mm:ss` (ou `h:mm:ss`) do tempo gravado. */
-export function formatElapsed(ms: number): string {
-  const total = Math.max(0, Math.floor(ms / 1000));
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = total % 60;
-  const mm = String(m).padStart(h > 0 ? 2 : 1, '0');
-  return `${h > 0 ? `${h}:` : ''}${mm}:${String(s).padStart(2, '0')}`;
-}
+export const RECORD_RED = '#d92d3a';
 
-function useRecording(): RecordingState {
+/** Gravação do master em curso (re-renderiza quando começa ou termina). */
+export function useMasterRecording(): RecordingState {
   const engine = useEngine();
   return useSyncExternalStore(
     listener => engine.subscribeRecording(() => listener()),
     () => engine.getRecording(),
     () => engine.getRecording(),
   );
+}
+
+/** Relógio da gravação: `now` anda a cada meio segundo só enquanto há gravação. */
+export function useRecordingClock(recording: RecordingState): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!recording) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(timer);
+  }, [recording]);
+  return recording ? Math.max(0, now - recording.startedAt) : 0;
 }
 
 /** Abre o compartilhamento do Android/iOS para o WAV gravado. */
@@ -38,14 +44,48 @@ export async function shareRecording(path: string): Promise<boolean> {
   return true;
 }
 
+/** Alerta com o arquivo salvo (avisa trechos perdidos e o limite do WAV) e a opção de compartilhar. */
+export function alertRecordingSaved(result: RecordingResult, title = 'Gravação salva', message = recordingSavedMessage(result)) {
+  Alert.alert(title, message, [
+    { text: 'OK', style: 'cancel' },
+    { text: 'Compartilhar', onPress: () => { void shareRecording(result.path).catch(() => {}); } },
+  ]);
+}
+
+let stopInFlight: Promise<RecordingResult | null> | null = null;
+
+/**
+ * Para a gravação em curso e mostra o resultado. O botão Gravar e o indicador podem ser tocados
+ * juntos: um segundo pedido recebe o mesmo resultado em vez de um erro.
+ */
+export function stopMasterRecording(engine: AppEngine): Promise<RecordingResult | null> {
+  if (stopInFlight) return stopInFlight;
+  if (!engine.getRecording()) return Promise.resolve(null);
+  const run = (async () => {
+    try {
+      const result = await engine.stopRecording();
+      alertRecordingSaved(result);
+      return result;
+    } catch (error) {
+      Alert.alert('Não foi possível salvar a gravação', error instanceof Error ? error.message : 'Tente novamente.');
+      return null;
+    } finally {
+      stopInFlight = null;
+    }
+  })();
+  stopInFlight = run;
+  return run;
+}
+
 /**
  * Gravação do master: inicia/para e, ao parar, oferece compartilhar. Usado pelo botão Gravar dos
- * modos e pela tomada dos Instrumentos (que grava o MIDI e o áudio juntos).
+ * modos e pelo indicador de gravação. `busy` impede um segundo toque enquanto o motor confirma.
  */
 export function useMasterRecorder(label: string) {
   const engine = useEngine();
-  const recording = useRecording();
+  const recording = useMasterRecording();
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
 
   const start = useCallback(async () => {
     if (engine.getRecording()) return;
@@ -54,47 +94,33 @@ export function useMasterRecorder(label: string) {
     }
   }, [engine, label]);
 
-  const stop = useCallback(async () => {
-    if (!engine.getRecording()) return;
-    try {
-      const result = await engine.stopRecording();
-      Alert.alert('Gravação salva', `${formatElapsed(result.durationSecs * 1000)} gravados. O arquivo fica em Ajustes → Gravações.`, [
-        { text: 'OK', style: 'cancel' },
-        { text: 'Compartilhar', onPress: () => { void shareRecording(result.path).catch(() => {}); } },
-      ]);
-    } catch (error) {
-      Alert.alert('Não foi possível salvar a gravação', error instanceof Error ? error.message : 'Tente novamente.');
-    }
-  }, [engine]);
+  const stop = useCallback(async () => { await stopMasterRecording(engine); }, [engine]);
 
   const toggle = useCallback(async () => {
-    if (busy) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
-    try { await (engine.getRecording() ? stop() : start()); } finally { setBusy(false); }
-  }, [busy, engine, start, stop]);
+    try { await (engine.getRecording() ? stop() : start()); } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  }, [engine, start, stop]);
 
   return { recording, busy, start, stop, toggle };
 }
 
 /**
  * Botão Gravar dos modos: grava o master do Sarau (tudo o que sai no alto-falante ou na interface)
- * em WAV 24-bit. Um toque inicia; outro para e oferece compartilhar.
+ * em WAV 24-bit. Um toque inicia; outro para e oferece compartilhar. Enquanto grava, mostra o tempo
+ * em vermelho — inclusive quando a gravação começou em outro modo (o master é um só).
  */
 export function RecordButton({ label, compact }: { label: string; compact?: boolean }) {
   const { recording, busy, toggle } = useMasterRecorder(label);
-  const [now, setNow] = useState(() => Date.now());
-
-  useEffect(() => {
-    if (!recording) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 500);
-    return () => clearInterval(timer);
-  }, [recording]);
-
-  const elapsed = recording ? formatElapsed(now - recording.startedAt) : '';
+  const elapsedMs = useRecordingClock(recording);
+  const elapsed = recording ? formatElapsed(elapsedMs) : '';
   return (
     <ControlButton
-      label={recording ? `Parar gravação, ${elapsed} gravados` : 'Gravar o que está tocando'}
+      label={recording ? `Parar gravação, ${spokenElapsed(elapsedMs)} gravados` : 'Gravar o que está tocando'}
       icon="record"
       text={recording ? elapsed : compact ? undefined : 'Gravar'}
       active={Boolean(recording)}

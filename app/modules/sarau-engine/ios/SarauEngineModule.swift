@@ -150,6 +150,14 @@ public class SarauEngineModule: Module {
     OnStartObserving("onEngineEvent") { self.observe("onEngineEvent", true) }
     OnStopObserving("onEngineEvent") { self.observe("onEngineEvent", false) }
 
+    // Same policy as Android: the app silences playback when it leaves the foreground, so a
+    // master recording would only collect silence nobody can see or stop. Finalise the WAV now;
+    // JS gets `recordStopped` with reason "background" and tells the user on return. The command
+    // fails harmlessly when nothing is recording.
+    OnAppEntersBackground {
+      _ = self.currentBridge()?.command("{\"type\":\"recordStop\",\"reason\":\"background\"}", atFrame: -1)
+    }
+
     OnDestroy {
       self.stopTimer()
       self.session.stopObserving()

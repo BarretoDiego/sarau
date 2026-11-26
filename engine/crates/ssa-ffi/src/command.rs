@@ -491,7 +491,12 @@ pub(crate) enum JsonCommand {
         #[serde(default)]
         format: crate::recording::RecordFormat,
     },
-    RecordStop,
+    /// Stops the recording; `reason` is echoed in `recordStopped` (`"background"` when the
+    /// native module stops it because the app left the foreground).
+    RecordStop {
+        #[serde(default)]
+        reason: crate::recording::StopReason,
+    },
     ClearPad {
         pad: usize,
     },
@@ -620,7 +625,7 @@ pub(crate) enum Action {
         path: String,
         format: crate::recording::RecordFormat,
     },
-    RecordStop,
+    RecordStop(crate::recording::StopReason),
     /// Engine BPM; the pattern clock follows (`cps = bpm / 240`).
     Bpm(f64),
     PatternSchedule {
@@ -923,7 +928,7 @@ impl JsonCommand {
             }
             Self::PreviewStop => Ok(Action::PreviewStop),
             Self::RecordStart { path, format } => Ok(Action::RecordStart { path, format }),
-            Self::RecordStop => Ok(Action::RecordStop),
+            Self::RecordStop { reason } => Ok(Action::RecordStop(reason)),
             Self::ClearPad { pad } => one(Command::ClearPad { pad: pad_ok(pad)? }),
             Self::SetPadParams { pad, params } => one(Command::SetPadParams {
                 pad: pad_ok(pad)?,

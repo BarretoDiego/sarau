@@ -9,8 +9,8 @@ export function recordStart(mod: EngineCommandSink, path: string, format: Record
 }
 
 /** Stops the recording; the file is final once `recordStopped` arrives. Job id or a negative `SsaStatus`. */
-export function recordStop(mod: EngineCommandSink): number {
-  return mod.command(JSON.stringify({ type: 'recordStop' }), -1);
+export function recordStop(mod: EngineCommandSink, reason: 'user' | 'background' = 'user'): number {
+  return mod.command(JSON.stringify(reason === 'user' ? { type: 'recordStop' } : { type: 'recordStop', reason }), -1);
 }
 
 export type RecordingEvent = Extract<EngineEvent, { type: 'recordStarted' | 'recordStopped' | 'recordFailed' }>;

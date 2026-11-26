@@ -107,10 +107,16 @@ export type EngineCommand =
   | { type: 'previewPlay'; path: string; startSecs?: number; maxSecs?: number }
   | { type: 'previewStop' }
   // Recording: post-limiter master → 24-bit WAV at the engine rate (`'wav'` = `'wav24'`; FLAC is not supported yet).
-  /** Returns a job id; `recordStarted` is queued before it returns. Fails with `busy` while recording. */
+  /**
+   * Returns a job id; `recordStarted` is queued before it returns. Fails with `busy` while recording
+   * and with `media` when `path` already exists (a take never overwrites another).
+   */
   | { type: 'recordStart'; path: string; format?: 'wav24' | 'wav' }
-  /** Returns the recording's job id; answers `recordStopped` (or `recordFailed`). */
-  | { type: 'recordStop' }
+  /**
+   * Returns the recording's job id; answers `recordStopped` (or `recordFailed`) with the same
+   * `reason`. The native module sends `reason: 'background'` itself when the app leaves the foreground.
+   */
+  | { type: 'recordStop'; reason?: 'user' | 'background' }
   // Live coding (ssa-pattern); `ast` is a document `{ schema: 1, root }`.
   | { type: 'patternSchedule'; slot: number; ast: unknown; quantize?: 'now' | 'cycle' | 'bar'; restart?: boolean }
   | { type: 'patternStop'; slot: number }
@@ -170,10 +176,14 @@ export type EngineEvent =
   /** `end`: played out; `stopped`: `previewStop` or cut by a newer preview; `error`: see `message`. */
   | { type: 'previewEnded'; job: number; reason: 'end' | 'stopped' | 'error'; message?: string }
   | { type: 'recordStarted'; job: number; path: string; sampleRate: number; format: 'wav24' }
-  /** `overruns` = frames lost to a full ring (0 normally); `limitReached` = stopped at the 4 GiB WAV limit. */
-  | { type: 'recordStopped'; job: number; path: string; durationSecs: number; frames: number; bytes: number; overruns: number; limitReached: boolean }
+  /**
+   * `overruns` = frames lost to a full ring (0 normally); `limitReached` = stopped at the 4 GiB WAV limit.
+   * `reason`: `user`/`background` (the `recordStop` that ended it), `limit`, `shutdown` (engine freed)
+   * or `engine` (the tap closed on its own).
+   */
+  | { type: 'recordStopped'; job: number; path: string; durationSecs: number; frames: number; bytes: number; overruns: number; limitReached: boolean; reason: RecordStopReason }
   /** Write error; what was written up to then is kept and finalised. */
-  | { type: 'recordFailed'; job: number; path: string; message: string; durationSecs: number }
+  | { type: 'recordFailed'; job: number; path: string; message: string; durationSecs: number; reason: RecordStopReason }
   /** A pattern event handed to the engine (for live highlighting; `frame` = when it sounds). */
   | {
       type: 'patternEvent';
@@ -206,3 +216,6 @@ export const SsaStatus = {
   bufferTooSmall: -11,
   utf8: -12,
 } as const;
+
+/** Why a recording ended (`recordStopped.reason` / `recordFailed.reason`). */
+export type RecordStopReason = 'user' | 'background' | 'limit' | 'error' | 'shutdown' | 'engine';

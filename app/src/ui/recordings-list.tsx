@@ -4,17 +4,10 @@ import { Alert, StyleSheet, Text, View } from 'react-native';
 import { useEngine } from '../engine';
 import { usePalette } from '../vendor/vitrola/primitives';
 import { ControlButton } from './controls';
-import { formatElapsed, shareRecording } from './record-button';
+import { shareRecording, useMasterRecording } from './record-button';
+import { formatElapsed, isRecordingFile, recordingModeOf } from './recording-text';
 
 type Recording = { name: string; uri: string; bytes: number; modified: number; mode: string; durationMs: number | null };
-
-const MODE_LABELS: Record<string, string> = { dj: 'DJ', pads: 'Pads', instrumentos: 'Instrumentos', codigo: 'Código', estudio: 'Estúdio' };
-
-/** `sarau-<modo>-<yyyyMMdd-HHmmss>.wav` → modo legível. */
-function modeOf(name: string): string {
-  const m = /^sarau-([a-z]+)-\d{8}-\d{6}\.wav$/.exec(name);
-  return m ? MODE_LABELS[m[1]] ?? m[1] : 'Gravação';
-}
 
 /** Duração de um WAV PCM pelo cabeçalho (byte rate) e tamanho do arquivo. */
 function wavDurationMs(file: File): number | null {
@@ -38,7 +31,7 @@ function listRecordings(): Recording[] {
     .filter((entry): entry is File => entry instanceof File && entry.name.endsWith('.wav'))
     .map(file => ({
       name: file.name, uri: file.uri, bytes: file.size ?? 0, modified: file.modificationTime ?? 0,
-      mode: modeOf(file.name), durationMs: wavDurationMs(file),
+      mode: recordingModeOf(file.name), durationMs: wavDurationMs(file),
     }))
     .sort((a, b) => b.modified - a.modified);
 }
@@ -50,14 +43,12 @@ const dateText = (ms: number) => ms ? new Date(ms).toLocaleString('pt-BR', { dat
 export function RecordingsList() {
   const theme = usePalette();
   const engine = useEngine();
+  const active = useMasterRecording();
   const [items, setItems] = useState<Recording[]>([]);
   const refresh = useCallback(() => { try { setItems(listRecordings()); } catch { setItems([]); } }, []);
 
-  useEffect(() => {
-    refresh();
-    // Uma gravação que termina enquanto Ajustes está aberto aparece na hora.
-    return engine.subscribeRecording(state => { if (!state) refresh(); });
-  }, [engine, refresh]);
+  // Uma gravação que começa ou termina enquanto Ajustes está aberto aparece na hora.
+  useEffect(() => { refresh(); }, [active, refresh]);
 
   if (engine.kind !== 'native') {
     return <Text style={[styles.note, { color: theme.muted }]}>Na demonstração não há áudio para gravar.</Text>;
@@ -66,7 +57,16 @@ export function RecordingsList() {
     return <Text style={[styles.note, { color: theme.muted }]}>Nenhuma gravação ainda. Toque em Gravar em qualquer modo para salvar o que está tocando em WAV.</Text>;
   }
   return <View style={styles.list}>
-    {items.map(item => (
+    {items.map(item => isRecordingFile(item.uri, active?.path) ? (
+      // O arquivo em gravação fica travado (sem compartilhar nem apagar) até a gravação terminar.
+      <View key={item.name} style={[styles.row, { borderColor: theme.border }]} accessible
+        accessibilityLabel={`${item.mode}, gravando agora. Pare a gravação para compartilhar ou apagar.`}>
+        <View style={styles.text}>
+          <Text style={[styles.title, { color: theme.ink }]} numberOfLines={1}>{item.mode} · Gravando…</Text>
+          <Text style={[styles.meta, { color: theme.muted }]} numberOfLines={1}>Pare a gravação para compartilhar ou apagar</Text>
+        </View>
+      </View>
+    ) : (
       <View key={item.name} style={[styles.row, { borderColor: theme.border }]}>
         <View style={styles.text}>
           <Text style={[styles.title, { color: theme.ink }]} numberOfLines={1}>{item.mode} · {item.durationMs !== null ? formatElapsed(item.durationMs) : '—'}</Text>

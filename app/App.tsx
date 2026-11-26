@@ -18,6 +18,7 @@ import { RouterProvider, useRouter, type Route } from './src/nav/router';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { PairingScreen } from './src/screens/PairingScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
+import { RecordingFrame } from './src/ui/recording-indicator';
 import { usePalette } from './src/vendor/vitrola/primitives';
 import { ThemeProvider } from './src/vendor/vitrola/theme';
 
@@ -149,14 +150,16 @@ function Navigator() {
   return (
     <View style={[styles.root, { backgroundColor: theme.background }]}>
       <StatusBar style={scheme === 'light' ? 'dark' : 'light'} hidden={top === 'dj' && width > height} />
-      {Array.from(screens, route => {
-        const Screen = SCREENS[route];
-        return (
-          <View key={route} style={[StyleSheet.absoluteFill, { display: route === top ? 'flex' : 'none' }]} importantForAccessibility={route === top ? 'auto' : 'no-hide-descendants'}>
-            <Screen />
-          </View>
-        );
-      })}
+      <RecordingFrame route={top}>
+        {Array.from(screens, route => {
+          const Screen = SCREENS[route];
+          return (
+            <View key={route} style={[StyleSheet.absoluteFill, { display: route === top ? 'flex' : 'none' }]} importantForAccessibility={route === top ? 'auto' : 'no-hide-descendants'}>
+              <Screen />
+            </View>
+          );
+        })}
+      </RecordingFrame>
     </View>
   );
 }

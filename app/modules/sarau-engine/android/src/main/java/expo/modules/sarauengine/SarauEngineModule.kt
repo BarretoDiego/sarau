@@ -219,6 +219,11 @@ class SarauEngineModule : Module() {
     OnActivityEntersBackground {
       synchronized(lock) {
         inForeground = false
+        // No foreground service: in the background the output is silenced and focus is given
+        // back, so a master recording would only collect silence (and could be killed with the
+        // process). Finalise it now; JS gets `recordStopped` with reason "background" and tells
+        // the user on return. Fails harmlessly when nothing is recording.
+        stopRecordingLocked()
         silenceLocked()
       }
     }
@@ -276,6 +281,10 @@ class SarauEngineModule : Module() {
     }
     if (startsAudio && !hadFocus && result < 0) abandonAudioFocusLocked()
     result
+  }
+
+  private fun stopRecordingLocked() {
+    if (handle != 0L) NativeBridge.nativeCommand(handle, "{\"type\":\"recordStop\",\"reason\":\"background\"}", -1)
   }
 
   private fun silenceLocked(): Int {

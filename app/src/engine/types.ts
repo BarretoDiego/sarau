@@ -116,24 +116,48 @@ export type EngineSnapshot = {
   recording?: RecordingState;
 };
 
-export type RecordingState = { startedAt: number; path: string } | null;
-export type RecordingResult = { path: string; durationSecs: number; bytes: number };
+/** Gravação do master em curso: `label` é o modo que a iniciou (`dj`, `pads`, `instrumentos`…). */
+export type RecordingState = { startedAt: number; path: string; label: string } | null;
+/**
+ * Arquivo finalizado. `overruns` = quadros perdidos porque o disco não acompanhou (0 normalmente);
+ * `limitReached` = parou no limite de 4 GiB do WAV.
+ */
+export type RecordingResult = { path: string; durationSecs: number; bytes: number; overruns: number; limitReached: boolean };
+/**
+ * Uma gravação que terminou sem `stopRecording`: o app foi para o segundo plano (o módulo nativo
+ * finaliza o WAV), o arquivo chegou ao limite, a escrita falhou ou o motor fechou a gravação.
+ */
+export type RecordingEnded =
+  | { reason: 'background' | 'limit' | 'engine'; label: string; result: RecordingResult }
+  | { reason: 'failed'; label: string; path: string; durationSecs: number; message: string };
 
-/** Gravação do master em WAV (`recordings/sarau-<label>-<yyyyMMdd-HHmmss>.wav` nos documentos do app). */
+/** Gravação do master em WAV (`recordings/sarau-<label>-<yyyyMMdd-HHmmss-SSS>.wav` nos documentos do app). */
 export interface RecordingEngineApi {
   /** `label` vira o `<mode>` do nome do arquivo (padrão "master"). Rejeita se já estiver gravando. */
   startRecording(label?: string): Promise<{ path: string }>;
-  stopRecording(): Promise<RecordingResult>;
+  /**
+   * Para a gravação em curso. Com `path`, só para se a gravação em curso for essa (quem iniciou
+   * uma gravação não para a de outro); senão rejeita sem mexer em nada.
+   */
+  stopRecording(path?: string): Promise<RecordingResult>;
   getRecording(): RecordingState;
   subscribeRecording(listener: (state: RecordingState) => void): () => void;
+  /**
+   * Gravações que terminaram sozinhas (ver `RecordingEnded`), para avisar quem está usando o app.
+   * Opcional porque `withInstrumentApi` monta o motor sem ele; `createNativeEngine` e a demo o têm.
+   */
+  subscribeRecordingEnded?(listener: (ended: RecordingEnded) => void): () => void;
 }
 
-/** Nome do arquivo de uma gravação (hora local). */
+/**
+ * Nome do arquivo de uma gravação (hora local, com milissegundos: parar e gravar de novo no mesmo
+ * segundo não reaproveita o nome; o motor também se recusa a sobrescrever um arquivo).
+ */
 export function recordingFileName(label: string, at: Date): string {
   const safe = label.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'master';
   const two = (n: number) => String(n).padStart(2, '0');
   const stamp = `${at.getFullYear()}${two(at.getMonth() + 1)}${two(at.getDate())}-${two(at.getHours())}${two(at.getMinutes())}${two(at.getSeconds())}`;
-  return `sarau-${safe}-${stamp}.wav`;
+  return `sarau-${safe}-${stamp}-${String(at.getMilliseconds()).padStart(3, '0')}.wav`;
 }
 
 /** Vozes de instrumento do motor (pads 128–143 bateria, 144+ melódicas; `docs/instrument-zones.md` §2). */

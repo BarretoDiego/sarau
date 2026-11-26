@@ -255,6 +255,62 @@ fn bad_recording_requests_are_refused() {
     );
 }
 
+#[test]
+fn a_new_take_never_overwrites_an_existing_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let path = dir.path().join("take.wav");
+    std::fs::write(&path, b"earlier take").unwrap();
+    assert_eq!(
+        engine.try_cmd(&json!({"type":"recordStart","path":path})),
+        SSA_ERR_MEDIA
+    );
+    assert!(last_error().contains("exists"), "{}", last_error());
+    assert_eq!(std::fs::read(&path).unwrap(), b"earlier take");
+    // The refusal leaves the recorder free.
+    let other = dir.path().join("take-2.wav");
+    engine.cmd(&json!({"type":"recordStart","path":other}));
+    engine.cmd(&json!({"type":"recordStop"}));
+    engine.wait("recordStopped", true);
+}
+
+#[test]
+fn stop_reason_and_job_are_echoed() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let first = dir.path().join("user.wav");
+    let job = engine.cmd(&json!({"type":"recordStart","path":first}));
+    engine.render();
+    assert_eq!(engine.cmd(&json!({"type":"recordStop"})), job);
+    let stopped = engine.wait("recordStopped", true);
+    assert_eq!(
+        (stopped["job"].as_i64(), stopped["reason"].as_str()),
+        (Some(i64::from(job)), Some("user"))
+    );
+    assert_eq!(stopped["limitReached"], false);
+
+    let second = dir.path().join("background.wav");
+    let job = engine.cmd(&json!({"type":"recordStart","path":second}));
+    engine.render();
+    assert_eq!(
+        engine.cmd(&json!({"type":"recordStop","reason":"background"})),
+        job
+    );
+    let stopped = engine.wait("recordStopped", true);
+    assert_eq!(
+        (
+            stopped["job"].as_i64(),
+            stopped["path"].as_str(),
+            stopped["reason"].as_str()
+        ),
+        (Some(i64::from(job)), second.to_str(), Some("background"))
+    );
+    assert_eq!(
+        engine.try_cmd(&json!({"type":"recordStop","reason":"nap"})),
+        SSA_ERR_INVALID_JSON
+    );
+}
+
 /// Records through a real device while the route changes twice (run manually on a Mac).
 #[test]
 #[ignore = "opens the default audio device"]
