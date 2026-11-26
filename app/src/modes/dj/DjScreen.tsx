@@ -134,10 +134,10 @@ export function DjScreen() {
         : formFactor === 'phone-portrait' ? <PhonePortrait {...props} />
           : <Tablet {...props} portrait={formFactor === 'tablet-portrait'} libraryOpen={libraryOpen}
               closeLibrary={() => setLibraryOpen(false)} libraryTitle={libraryTitle}
-              library={<LibraryPanel targets={visibleTargets} onPick={onPick} />} />}
+              library={<LibraryPanel mode="dj" targets={visibleTargets} onPick={onPick} />} />}
       {route === 'dj' && phone ? (
         <Sheet visible={libraryOpen} onClose={() => setLibraryOpen(false)} title={libraryTitle} heightRatio={formFactor === 'phone-landscape' ? 0.88 : 0.66}>
-          <LibraryPanel targets={visibleTargets} onPick={onPick} compact={formFactor === 'phone-landscape'} />
+          <LibraryPanel mode="dj" targets={visibleTargets} onPick={onPick} compact={formFactor === 'phone-landscape'} />
         </Sheet>
       ) : null}
       {route === 'dj' ? (

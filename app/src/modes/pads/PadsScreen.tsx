@@ -12,7 +12,7 @@ import { ControlButton, Fader } from '../../ui/controls';
 import { Cover, usePaletteFor } from '../../ui/cover';
 import { SarauIcon } from '../../ui/icons';
 import { useFormFactor } from '../../ui/layout';
-import { LibraryPanel } from '../../ui/library-panel';
+import { LibraryPanel, LibrarySheet, type PickTarget } from '../../ui/library-panel';
 import { DemoBadge, Screen } from '../../ui/screen';
 import { Sheet } from '../../ui/sheet';
 import { hapticMedium, hapticSelection } from '../../vendor/vitrola/haptics';
@@ -235,6 +235,19 @@ export function PadsScreen() {
   const panelWidth = width <= 960 ? width - insets.left - insets.right : 960;
   const libraryTitle = `Biblioteca · Banco ${BANK_LABELS[bank]}, pad ${selected + 1}`;
   const panelTitle = panel === 'library' ? libraryTitle : panel === 'repeat' ? 'Repetição' : panel === 'tempo' ? 'Andamento' : 'Sequenciador';
+  // Além do pad selecionado, oferece o próximo pad livre do banco (carregar vários sons em sequência).
+  const freePad = (() => {
+    for (let offset = 1; offset < 16; offset++) {
+      const pad = (selected + offset) % 16;
+      if (!bankSamples[pad] && !bankImports[pad]) return pad;
+    }
+    return null;
+  })();
+  const libraryTargets: PickTarget[] = [
+    { id: 'pad', label: `Pad ${selected + 1}`, accessibilityLabel: `Colocar no pad ${selected + 1} do banco ${BANK_LABELS[bank]}` },
+    ...(freePad !== null && bankSamples[selected] ? [{ id: 'free', label: `Pad ${freePad + 1}`,
+      accessibilityLabel: `Colocar no pad livre ${freePad + 1} do banco ${BANK_LABELS[bank]}` }] : []),
+  ];
   const openLibrary = (fromSteps: boolean) => {
     setReturnToSteps(fromSteps);
     setPanel('library');
@@ -298,14 +311,19 @@ export function PadsScreen() {
           </View>
         )}
       </ScrollView>
-      {active && panel !== null ? (
+      {active && panel === 'library' ? (
+        <LibrarySheet visible onClose={closePanel} title={libraryTitle} heightRatio={landscape ? 0.92 : 0.84}>
+          <LibraryPanel key={selectedSlot} mode="pads" compact={landscape} targets={libraryTargets}
+            onPick={(track, target) => {
+              assign(track, bank, target === 'free' && freePad !== null ? freePad : selected);
+              closePanel();
+            }} />
+        </LibrarySheet>
+      ) : null}
+      {active && panel !== null && panel !== 'library' ? (
         <Sheet visible onClose={closePanel} title={panelTitle}
-          heightRatio={landscape ? 0.92 : panel === 'library' ? 0.84 : panel === 'steps' ? 0.62 : 0.46}>
-          {panel === 'library' ? (
-            <LibraryPanel key={selectedSlot} compact={landscape}
-              targets={[{ id: 'pad', label: `Pad ${selected + 1}`, accessibilityLabel: `Colocar no pad ${selected + 1} do banco ${BANK_LABELS[bank]}` }]}
-              onPick={track => { assign(track, bank, selected); closePanel(); }} />
-          ) : panel === 'steps' ? (
+          heightRatio={landscape ? 0.92 : panel === 'steps' ? 0.62 : 0.46}>
+          {panel === 'steps' ? (
             <StepsSequencer pad={selected} bank={bank} bpm={bpm} colors={activeBank} rows={bankSteps ?? {}}
               assignments={bankSamples} onPad={setSelected} onStep={toggleStep} onSample={() => openLibrary(true)}
               currentStep={sequence.currentStep} playing={sequence.playing} canPlay={Boolean(pattern)}

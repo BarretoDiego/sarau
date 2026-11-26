@@ -13,6 +13,8 @@ import { SarauIcon } from '../../ui/icons';
 import { useFormFactor } from '../../ui/layout';
 import { Screen, TopBar } from '../../ui/screen';
 import { Sheet } from '../../ui/sheet';
+import { LibraryPanel, LibrarySheet, type PickTarget } from '../../ui/library-panel';
+import type { LibraryTrack } from '../../library/types';
 import { alpha } from '../../vendor/vitrola/ambient';
 import { usePalette } from '../../vendor/vitrola/primitives';
 import { BEATS_PER_BAR, PREVIEW_BARS, PREVIEW_BEATS, beatAtRulerPosition, formatPreviewBeat, shiftPreviewBar } from './preview-position';
@@ -49,6 +51,8 @@ export function StudioScreen() {
   const [showMixer, setShowMixer] = useState(false);
   const [levels, setLevels] = useState(() => TRACKS.map(() => INITIAL_LEVEL));
   const [resetCount, setResetCount] = useState(0);
+  const [importOpen, setImportOpen] = useState(false);
+  const [imported, setImported] = useState<Record<number, LibraryTrack[]>>({});
   const playhead = useSharedValue(0);
   const selectedTrack = TRACKS[selection.track];
   const selectedClip = selection.clip === undefined ? null : selectedTrack.clips[selection.clip];
@@ -68,6 +72,7 @@ export function StudioScreen() {
     if (route !== 'studio') {
       setPlaying(false);
       setShowMixer(false);
+      setImportOpen(false);
       return;
     }
     const subscription = AppState.addEventListener('change', state => {
@@ -83,9 +88,17 @@ export function StudioScreen() {
       <View style={styles.flex}>
         <Text style={[styles.title, { color: theme.ink }]}>{selectedTrack.name}</Text>
         <Text style={[styles.meta, { color: theme.muted }]}>{selectedTrack.kind} · {selectedDetail}</Text>
+        {imported[selection.track]?.length ? (
+          <Text style={[styles.meta, { color: theme.ink }]} numberOfLines={2}>
+            Importado: {imported[selection.track].map(item => item.title).join(', ')}
+          </Text>
+        ) : null}
       </View>
+      <ControlButton label={`Importar som para a faixa ${selectedTrack.name}`} icon="plus" text={compact ? undefined : 'Importar'}
+        onPress={() => setImportOpen(true)} />
     </View>
   );
+  const importTargets: PickTarget[] = [{ id: String(selection.track), label: 'Usar', accessibilityLabel: `Importar para a faixa ${selectedTrack.name}`, color: selectedTrack.color }];
   const mixer = <PreviewMixer levels={levels} selected={selection.track} onLevelChange={(track, value) =>
     setLevels(current => current.map((previous, index) => index === track ? value : previous))} />;
 
@@ -142,6 +155,15 @@ export function StudioScreen() {
           ) : null}
         </View>
       </ScrollView>
+      {route === 'studio' && importOpen ? (
+        <LibrarySheet visible onClose={() => setImportOpen(false)} title={`Importar para ${selectedTrack.name}`}>
+          <LibraryPanel mode="studio" targets={importTargets} onPick={(track, target) => {
+            const index = Number(target);
+            setImported(current => ({ ...current, [index]: [...(current[index] ?? []).filter(item => item.id !== track.id), track] }));
+            setImportOpen(false);
+          }} />
+        </LibrarySheet>
+      ) : null}
       {!wide && route === 'studio' && showMixer ? (
         <Sheet visible title="Mixer da prévia" onClose={() => setShowMixer(false)} heightRatio={short ? 0.87 : 0.72}>
           <ScrollView>{mixer}</ScrollView>

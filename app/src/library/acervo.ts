@@ -33,7 +33,9 @@ export type AcervoItem = {
   packId?: string;
   type: string;
   name: string;
+  path?: string;
   sha256?: string;
+  size?: number;
   format?: { container?: string | null; durationMs?: number | null; sampleRate?: number | null; channels?: number | null };
   analysis?: { bpm?: number | null; key?: string | null; scale?: string | null; camelot?: string | null };
   tags?: string[];
@@ -46,13 +48,114 @@ export type AcervoPack = {
   author?: string | null;
   license?: { id: string; attribution?: string | null; shareWithFriends?: boolean } | string;
   itemCount?: number;
+  /** Soma dos bytes dos itens do pack. */
+  size?: number;
   countsByType?: PackCounts;
   counts?: PackCounts;
 };
 export type AcervoConnection = { baseUrl: string; token: string };
 
+/** Família de instrumento definida pelo servidor (docs/instrument-zones.md §1). */
+export type InstrumentFamily = 'keys' | 'strings' | 'bass' | 'drums' | 'winds' | 'mallets' | 'orchestral' | 'other';
+
+/** Um item `type = instrument` que virou zonas tocáveis (`GET /v1/instruments`). */
+export type AcervoInstrument = {
+  itemId: string;
+  name: string;
+  packId: string;
+  packName: string;
+  family: InstrumentFamily;
+  zoneCount: number;
+  totalBytes: number;
+  /** `[menor lokey, maior hikey]` (`[0, 127]` se o servidor não mandar). */
+  keyRange: [number, number];
+  velocityLayers: number;
+  license: string;
+  attribution: string | null;
+};
+
+/** Peça de bateria deduzida pelo servidor (`family = drums`); null fora da bateria. */
+export type DrumPiece = 'kick' | 'snare' | 'closedHat' | 'openHat' | 'floorTom' | 'rackTom' | 'clap' | 'crash' | 'ride' | 'other';
+export type ZoneLoopMode = 'no_loop' | 'one_shot' | 'loop_continuous' | 'loop_sustain';
+
+/** Uma zona resolvida do SFZ; o blob baixa por `GET /v1/blobs/{sha256}`. */
+export type AcervoInstrumentZone = {
+  itemId: string;
+  sha256: string;
+  bytes: number;
+  container: string | null;
+  lokey: number;
+  hikey: number;
+  rootKey: number;
+  lovel: number;
+  hivel: number;
+  tuneCents: number;
+  gainDb: number;
+  /** Round-robin (`seq_position`/`seq_length`, 1-based) e faixa aleatória (`lorand`/`hirand`, 0..1). */
+  seqPosition: number;
+  seqLength: number;
+  randLo: number;
+  randHi: number;
+  /** `loop_mode` e pontos de loop em frames do sample. */
+  loopMode: ZoneLoopMode;
+  loopStart: number | null;
+  loopEnd: number | null;
+  piece: DrumPiece | null;
+};
+
+/** `GET /v1/items/{id}/instrument`. */
+export type AcervoInstrumentZones = {
+  itemId: string;
+  name: string;
+  family: InstrumentFamily;
+  packId: string;
+  zones: AcervoInstrumentZone[];
+  warnings: string[];
+};
+
+const LOOP_MODES: readonly ZoneLoopMode[] = ['no_loop', 'one_shot', 'loop_continuous', 'loop_sustain'];
+const DRUM_PIECES: readonly DrumPiece[] = ['kick', 'snare', 'closedHat', 'openHat', 'floorTom', 'rackTom', 'clap', 'crash', 'ride', 'other'];
+const num = (value: unknown, fallback: number) => typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+const nullableNum = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : null;
+
+/** Completa campos opcionais com os padrões do SFZ (servidores antigos não mandam round-robin/loop/peça). */
+export function normalizeZone(zone: Partial<AcervoInstrumentZone> & { itemId: string; sha256: string }): AcervoInstrumentZone {
+  return {
+    itemId: zone.itemId, sha256: zone.sha256, bytes: num(zone.bytes, 0), container: zone.container ?? null,
+    lokey: num(zone.lokey, 0), hikey: num(zone.hikey, 127), rootKey: num(zone.rootKey, 60),
+    lovel: num(zone.lovel, 1), hivel: num(zone.hivel, 127), tuneCents: num(zone.tuneCents, 0), gainDb: num(zone.gainDb, 0),
+    seqPosition: num(zone.seqPosition, 1), seqLength: num(zone.seqLength, 1), randLo: num(zone.randLo, 0), randHi: num(zone.randHi, 1),
+    loopMode: zone.loopMode && LOOP_MODES.includes(zone.loopMode) ? zone.loopMode : 'no_loop',
+    loopStart: nullableNum(zone.loopStart), loopEnd: nullableNum(zone.loopEnd),
+    piece: zone.piece && DRUM_PIECES.includes(zone.piece) ? zone.piece : null,
+  };
+}
+
+/** Falha HTTP do servidor Sarau, com o status para quem precisa distinguir 404/422. */
+export class AcervoHttpError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
 type Query = Record<string, string | number | undefined>;
-type ItemQuery = { q?: string; type?: string; bpmMin?: number; bpmMax?: number; key?: string; pack?: string; cursor?: string };
+export type ItemQuery = {
+  q?: string;
+  /** Lista separada por vírgula (`sample,loop`). */
+  type?: string;
+  bpmMin?: number;
+  bpmMax?: number;
+  /** Tom (`A`, `F#`, `Gb`) e modo (`major`/`minor`). */
+  key?: string;
+  scale?: string;
+  pack?: string;
+  sort?: 'name' | 'bpm' | 'recent' | 'duration';
+  limit?: number;
+  cursor?: string;
+};
 type ItemPage = { items?: AcervoItem[]; nextCursor?: string | null };
 type PackPage = { packs?: AcervoPack[]; items?: AcervoPack[]; nextCursor?: string | null };
 
@@ -88,8 +191,8 @@ export function createAcervoClient(connection: AcervoConnection, fetchImpl: Fetc
     const timer = setTimeout(() => controller.abort(), 12_000);
     try {
       const response = await fetchImpl(acervoUrl(connection.baseUrl, path, query), { headers: authHeaders(connection), signal: controller.signal });
-      if (response.status === 401 || response.status === 403) throw new Error('O servidor Sarau recusou o acesso. Pareie de novo.');
-      if (!response.ok) throw new Error(`O servidor Sarau respondeu HTTP ${response.status}.`);
+      if (response.status === 401 || response.status === 403) throw new AcervoHttpError('O servidor Sarau recusou o acesso. Pareie de novo.', response.status);
+      if (!response.ok) throw new AcervoHttpError(`O servidor Sarau respondeu HTTP ${response.status}.`, response.status);
       return (await response.json()) as T;
     } catch (error) {
       throw error instanceof Error && error.message.startsWith('O servidor Sarau') ? error : new Error('Servidor Sarau sem resposta.');
@@ -119,12 +222,33 @@ export function createAcervoClient(connection: AcervoConnection, fetchImpl: Fetc
       } while (cursor !== undefined);
       return Array.from(packs.values());
     },
-    items: (query: ItemQuery = {}) => get<ItemPage>('/v1/items', query),
+    packPage,
+    /** Busca facetada de itens; devolve sempre `{ items, nextCursor }`. */
+    async items(query: ItemQuery = {}) {
+      const page = await get<ItemPage>('/v1/items', query);
+      return { items: page.items ?? [], nextCursor: page.nextCursor || null };
+    },
     async playableItems(filter: Pick<ItemQuery, 'q' | 'pack' | 'cursor'> & { type?: LibraryItemFilter } = {}) {
       const { type = 'sample,loop', ...query } = filter;
       const page = await get<ItemPage>('/v1/items', { ...query, type });
       return { items: page.items ?? [], nextCursor: page.nextCursor || null };
     },
+    /** Instrumentos SFZ do Acervo já resolvidos em zonas (docs/instrument-zones.md §1). */
+    async listInstruments(): Promise<AcervoInstrument[]> {
+      const body = await get<{ instruments?: (Omit<AcervoInstrument, 'keyRange'> & { keyRange?: [number, number] | null })[] }>('/v1/instruments');
+      return (body.instruments ?? []).map(instrument => ({ ...instrument, keyRange: instrument.keyRange ?? [0, 127], attribution: instrument.attribution ?? null }));
+    },
+    /** Zonas do SFZ de um instrumento. `AcervoHttpError` 404 (não é instrumento) ou 422 (sem zonas). */
+    async instrumentZones(itemId: string): Promise<AcervoInstrumentZones> {
+      type RawZones = Omit<Partial<AcervoInstrumentZones>, 'zones'> & { zones?: Parameters<typeof normalizeZone>[0][] };
+      const body = await get<RawZones>(`/v1/items/${encodeURIComponent(itemId)}/instrument`);
+      return {
+        itemId: body.itemId ?? itemId, name: body.name ?? '', family: body.family ?? 'other', packId: body.packId ?? '',
+        zones: (body.zones ?? []).map(normalizeZone), warnings: body.warnings ?? [],
+      };
+    },
+    /** `POST /v1/imports` (multipart; só aparelhos do dono). */
+    importUrl: () => acervoUrl(connection.baseUrl, '/v1/imports'),
     previewUrl: (itemId: string) => acervoUrl(connection.baseUrl, `/v1/items/${encodeURIComponent(itemId)}/preview`),
     blobUrl: (sha256: string) => acervoUrl(connection.baseUrl, `/v1/blobs/${encodeURIComponent(sha256)}`),
     headers: () => authHeaders(connection),

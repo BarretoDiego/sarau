@@ -79,6 +79,10 @@ export const originalFileUrl = (connection: SubsonicConnection, songId: string) 
 export const rawStreamUrl = (connection: SubsonicConnection, songId: string) =>
   buildSubsonicUrl(connection, 'stream', { id: songId, format: 'raw' });
 
+/** Prévia leve (transcodificada) para ouvir antes de escolher; o deck continua usando o original. */
+export const previewStreamUrl = (connection: SubsonicConnection, songId: string) =>
+  buildSubsonicUrl(connection, 'stream', { id: songId, format: 'mp3', maxBitRate: 192 });
+
 export const coverArtUrl = (connection: SubsonicConnection, coverId: string, size = 600) =>
   buildSubsonicUrl(connection, 'getCoverArt', { id: coverId, size });
 
@@ -152,6 +156,29 @@ export function createSubsonicClient(connection: SubsonicConnection, fetchImpl: 
         }
       }
       return Array.from(songs.values());
+    },
+    /**
+     * Faixas aleatórias. Usa `getRandomSongs`; o gateway pareado do Vitrola não expõe esse endpoint,
+     * então cai para álbuns aleatórios (`getAlbumList2?type=random`) e pega faixas deles.
+     */
+    async randomSongs(size = 24) {
+      try {
+        const res = await request<{ randomSongs?: { song?: SubsonicSong[] } }>('getRandomSongs', { size });
+        return res.randomSongs?.song ?? [];
+      } catch (error) {
+        if (!(error instanceof SubsonicError) || error.message.startsWith('Vitrola sem resposta')) throw error;
+        const albums = (await request<{ albumList2?: { album?: SubsonicAlbum[] } }>('getAlbumList2', { type: 'random', size: RECENT_ALBUM_COUNT }))
+          .albumList2?.album ?? [];
+        const results = await Promise.allSettled(albums.map(async entry => entry.song ?? (await album(entry.id))?.song ?? []));
+        const lists = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+        if (!lists.length && results[0]?.status === 'rejected') throw results[0].reason;
+        // Alterna entre os álbuns sorteados para a lista não sair agrupada por disco.
+        const songs: SubsonicSong[] = [];
+        for (let index = 0; songs.length < size && lists.some(list => index < list.length); index++) {
+          for (const list of lists) if (list[index] && songs.length < size) songs.push(list[index]);
+        }
+        return songs;
+      }
     },
     playlists: async () => {
       try {

@@ -129,3 +129,25 @@ test('Acervo: Bearer header (never query), manifest check, Camelot', () => {
   assert.equal(toCamelot('Bb', 'minor'), '3A');
   assert.equal(toCamelot(undefined), '');
 });
+
+test('random songs use getRandomSongs and fall back to random albums on the paired gateway', async () => {
+  const calls: string[] = [];
+  const ok = (payload: unknown) => ({ ok: true, status: 200, json: async () => ({ 'subsonic-response': { status: 'ok', ...payload as object } }) });
+  const client = createSubsonicClient(conn, async url => {
+    const endpoint = new URL(url).pathname.split('/').pop() ?? '';
+    calls.push(endpoint);
+    if (endpoint === 'getRandomSongs.view') return { ok: false, status: 403, json: async () => ({}) };
+    if (endpoint === 'getAlbumList2.view') {
+      assert.equal(new URL(url).searchParams.get('type'), 'random');
+      return ok({ albumList2: { album: [{ id: 'a1', name: 'A' }, { id: 'a2', name: 'B' }] } });
+    }
+    const id = new URL(url).searchParams.get('id');
+    return ok({ album: { id, name: id, song: [{ id: `${id}-1`, title: '1' }, { id: `${id}-2`, title: '2' }] } });
+  });
+  const songs = await client.randomSongs(3);
+  assert.deepEqual(songs.map(song => song.id), ['a1-1', 'a2-1', 'a1-2'], 'alternates albums');
+  assert.deepEqual(calls.slice(0, 2), ['getRandomSongs.view', 'getAlbumList2.view']);
+
+  const direct = createSubsonicClient(conn, async () => ok({ randomSongs: { song: [{ id: 's', title: 'S' }] } }));
+  assert.deepEqual((await direct.randomSongs()).map(song => song.id), ['s']);
+});
