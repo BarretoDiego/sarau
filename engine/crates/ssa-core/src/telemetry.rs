@@ -56,6 +56,7 @@ pub(crate) struct Telemetry {
     pub(crate) cue_vu: AtomicF32,
     pub(crate) pads_vu: AtomicF32,
     pub(crate) active_voices: AtomicU32,
+    pub(crate) preview_voices: AtomicU32,
     pub(crate) dsp_load: AtomicF32,
     pub(crate) limiter_gain: AtomicF32,
     pub(crate) dropped_garbage: AtomicU64,
@@ -107,6 +108,8 @@ pub struct EngineSnapshot {
     pub pads_vu: f32,
     /// Sampler voices currently sounding.
     pub active_voices: u32,
+    /// Voices sounding on the preview bus (library preview).
+    pub preview_voices: u32,
     /// Render time / block duration (1.0 = about to drop out).
     pub dsp_load: f32,
     /// Master limiter gain (1.0 = not limiting).
@@ -167,6 +170,7 @@ impl Telemetry {
             cue_vu: self.cue_vu.load(),
             pads_vu: self.pads_vu.load(),
             active_voices: self.active_voices.load(Ordering::Relaxed),
+            preview_voices: self.preview_voices.load(Ordering::Relaxed),
             dsp_load: self.dsp_load.load(),
             limiter_gain: self.limiter_gain.load(),
             dropped_garbage: self.dropped_garbage.load(Ordering::Relaxed),

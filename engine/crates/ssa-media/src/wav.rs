@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use ssa_dsp::AudioBuffer;
@@ -110,6 +110,112 @@ pub fn write_wav(path: &Path, buffer: &AudioBuffer, format: WavFormat) -> Result
     Ok(())
 }
 
+/// Size of the canonical 44-byte PCM header [`WavStreamWriter`] writes.
+const STREAM_HEADER_LEN: u64 = 44;
+const STREAM_BLOCK_ALIGN: u16 = CHANNELS * 3;
+
+/// Incremental stereo 24-bit PCM WAV writer for long recordings.
+///
+/// The RIFF/data sizes are written as 0 at creation and patched by [`Self::sync`] and
+/// [`Self::finish`], so a file whose writer was synced recently is valid even if the process
+/// dies afterwards (only the unsynced tail is lost to readers that trust the header).
+#[derive(Debug)]
+pub struct WavStreamWriter {
+    file: BufWriter<File>,
+    frames: u64,
+}
+
+impl WavStreamWriter {
+    /// Most frames a RIFF file can hold at this format (data chunk ≤ 4 GiB).
+    pub const MAX_FRAMES: u64 = (u32::MAX as u64 - STREAM_HEADER_LEN) / STREAM_BLOCK_ALIGN as u64;
+
+    /// Creates (truncates) `path` and writes the header.
+    ///
+    /// # Errors
+    /// [`MediaError::InvalidInput`] for a zero sample rate, [`MediaError::Io`] on failure.
+    pub fn create(path: &Path, sample_rate: u32) -> Result<Self, MediaError> {
+        if sample_rate == 0 {
+            return Err(MediaError::InvalidInput("sample rate is 0".into()));
+        }
+        let mut file = BufWriter::with_capacity(1 << 16, File::create(path)?);
+        file.write_all(b"RIFF")?;
+        file.write_all(&0u32.to_le_bytes())?;
+        file.write_all(b"WAVE")?;
+        file.write_all(b"fmt ")?;
+        file.write_all(&16u32.to_le_bytes())?;
+        file.write_all(&WAVE_FORMAT_PCM.to_le_bytes())?;
+        file.write_all(&CHANNELS.to_le_bytes())?;
+        file.write_all(&sample_rate.to_le_bytes())?;
+        let byte_rate = sample_rate.saturating_mul(u32::from(STREAM_BLOCK_ALIGN));
+        file.write_all(&byte_rate.to_le_bytes())?;
+        file.write_all(&STREAM_BLOCK_ALIGN.to_le_bytes())?;
+        file.write_all(&24u16.to_le_bytes())?;
+        file.write_all(b"data")?;
+        file.write_all(&0u32.to_le_bytes())?;
+        Ok(Self { file, frames: 0 })
+    }
+
+    /// Frames written so far.
+    #[must_use]
+    pub fn frames(&self) -> u64 {
+        self.frames
+    }
+
+    /// File size once synced (header + data).
+    #[must_use]
+    pub fn bytes(&self) -> u64 {
+        STREAM_HEADER_LEN + self.frames * u64::from(STREAM_BLOCK_ALIGN)
+    }
+
+    /// Appends interleaved `L R L R …` samples (an odd trailing sample is ignored).
+    ///
+    /// # Errors
+    /// [`MediaError::InvalidInput`] when the file would pass [`Self::MAX_FRAMES`] (nothing
+    /// is written then), [`MediaError::Io`] on failure.
+    pub fn write_interleaved(&mut self, samples: &[f32]) -> Result<(), MediaError> {
+        let frames = (samples.len() / 2) as u64;
+        if self.frames + frames > Self::MAX_FRAMES {
+            return Err(MediaError::InvalidInput(
+                "recording reached the 4 GiB WAV limit".into(),
+            ));
+        }
+        for &s in &samples[..samples.len() - samples.len() % 2] {
+            self.file.write_all(&quantize_24(s).to_le_bytes()[..3])?;
+        }
+        self.frames += frames;
+        Ok(())
+    }
+
+    /// Flushes and patches the header sizes, keeping the write position at the end.
+    ///
+    /// # Errors
+    /// [`MediaError::Io`] on failure.
+    pub fn sync(&mut self) -> Result<(), MediaError> {
+        self.file.flush()?;
+        let data = self.frames * u64::from(STREAM_BLOCK_ALIGN);
+        // Bounded by MAX_FRAMES, so both fit in u32.
+        let data_len = u32::try_from(data).unwrap_or(u32::MAX);
+        let riff_len = u32::try_from(data + STREAM_HEADER_LEN - 8).unwrap_or(u32::MAX);
+        let f = self.file.get_mut();
+        f.seek(SeekFrom::Start(4))?;
+        f.write_all(&riff_len.to_le_bytes())?;
+        f.seek(SeekFrom::Start(40))?;
+        f.write_all(&data_len.to_le_bytes())?;
+        f.seek(SeekFrom::End(0))?;
+        Ok(())
+    }
+
+    /// Final header patch, flush to disk; returns the file size in bytes.
+    ///
+    /// # Errors
+    /// [`MediaError::Io`] on failure.
+    pub fn finish(mut self) -> Result<u64, MediaError> {
+        self.sync()?;
+        self.file.get_ref().sync_all()?;
+        Ok(self.bytes())
+    }
+}
+
 /// Sanitised input in `[-1, 1]` (NaN → 0).
 fn clamp_unit(s: f32) -> f64 {
     if s.is_nan() {
@@ -174,6 +280,29 @@ mod tests {
         assert_eq!(quantize_24(1.0), 8_388_607);
         assert_eq!(quantize_24(-1.0), -8_388_608);
         assert_eq!(quantize_24(0.5), 4_194_304);
+    }
+
+    #[test]
+    #[expect(clippy::unwrap_used, reason = "test")]
+    fn stream_writer_round_trips_and_patches_the_header() {
+        let dir = std::env::temp_dir().join(format!("ssa-wav-stream-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rec.wav");
+        let mut w = WavStreamWriter::create(&path, 44_100).unwrap();
+        let samples: Vec<f32> = (0..2_000)
+            .map(|i| ((i as f32) * 0.01).sin() * 0.7)
+            .collect();
+        w.write_interleaved(&samples[..1_000]).unwrap();
+        w.sync().unwrap();
+        w.write_interleaved(&samples[1_000..]).unwrap();
+        let bytes = w.finish().unwrap();
+        assert_eq!(bytes, std::fs::metadata(&path).unwrap().len());
+        let decoded = crate::decode_file(&path).unwrap();
+        assert_eq!((decoded.sample_rate, decoded.frames()), (44_100, 1_000));
+        for (i, (l, r)) in decoded.left.iter().zip(&decoded.right).enumerate() {
+            assert!((l - samples[2 * i]).abs() < 2e-7 && (r - samples[2 * i + 1]).abs() < 2e-7);
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

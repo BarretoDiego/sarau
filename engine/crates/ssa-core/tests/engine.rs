@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use ssa_core::{
-    BeatInfo, Command, Engine, EngineConfig, EngineHandle, PadMode, PadParams, StretchQuality,
-    XfaderAssign, create_engine,
+    BeatInfo, Command, Engine, EngineConfig, EngineHandle, LoopMode, PadBus, PadMode, PadParams,
+    PadSample, PadSamples, SampleLoop, StretchQuality, XfaderAssign, create_engine,
 };
 use ssa_dsp::{AudioBuffer, CrossfaderCurve, EqBand, EqBandKind, EqPreset};
 
@@ -821,4 +821,287 @@ fn master_never_exceeds_the_limiter_ceiling() {
         out.render(&mut e);
         assert!(peak(&out.ml) <= ceiling && peak(&out.mr) <= ceiling);
     }
+}
+
+#[test]
+fn preview_bus_reaches_master_and_headphones_without_allocating() {
+    let preview = 433;
+    let (mut h, mut e) = create_engine(EngineConfig {
+        pads: 434,
+        ..config()
+    });
+    // Sustained chord on the pads bus, muted by the pads volume.
+    for pad in 0..8 {
+        send(
+            &mut h,
+            Command::LoadPad {
+                pad,
+                audio: Arc::new(tone(SR, 200.0 + pad as f32 * 50.0, 4.0)),
+                start: 0,
+                end: 4 * SR as usize,
+            },
+        );
+        send(
+            &mut h,
+            Command::SetPadParams {
+                pad,
+                params: PadParams {
+                    mode: PadMode::Gate,
+                    release_ms: 300.0,
+                    ..PadParams::default()
+                },
+            },
+        );
+        send(&mut h, Command::PadOn { pad, velocity: 1.0 });
+    }
+    send(&mut h, Command::SetPadsVolume(0.0));
+    send(&mut h, Command::SetCueMix(0.0));
+    send(
+        &mut h,
+        Command::LoadPad {
+            pad: preview,
+            audio: Arc::new(tone(SR, 440.0, 1.0)),
+            start: 0,
+            end: SR as usize,
+        },
+    );
+    send(
+        &mut h,
+        Command::SetPadParams {
+            pad: preview,
+            params: PadParams {
+                mode: PadMode::Gate,
+                bus: PadBus::Preview,
+                ..PadParams::default()
+            },
+        },
+    );
+    send(
+        &mut h,
+        Command::PadOn {
+            pad: preview,
+            velocity: 1.0,
+        },
+    );
+    // Let the pads volume glide to zero and its meter fall.
+    render_secs(&mut e, 0.5);
+    let mut out = Out::new(BLOCK);
+    assert_no_alloc(|| {
+        for _ in 0..40 {
+            out.render(&mut e);
+        }
+    });
+    let snap = h.snapshot();
+    assert_eq!((snap.preview_voices, snap.active_voices), (1, 9));
+    assert!(
+        peak(&out.ml) > 0.1 && peak(&out.cl) > 0.1,
+        "preview must be on air and in the phones"
+    );
+    assert!(snap.pads_vu < 0.01, "pads bus is muted");
+    // Natural end: the 1 s region runs out.
+    render_secs(&mut e, 0.5);
+    assert_eq!(h.snapshot().preview_voices, 0);
+}
+
+#[test]
+fn stealing_prefers_released_voices() {
+    let (mut h, mut e) = create_engine(EngineConfig {
+        pad_voices: 4,
+        ..config()
+    });
+    for pad in 0..5 {
+        send(
+            &mut h,
+            Command::LoadPad {
+                pad,
+                audio: Arc::new(tone(SR, 300.0, 4.0)),
+                start: 0,
+                end: 4 * SR as usize,
+            },
+        );
+        send(
+            &mut h,
+            Command::SetPadParams {
+                pad,
+                params: PadParams {
+                    mode: PadMode::Gate,
+                    release_ms: 2_000.0,
+                    ..PadParams::default()
+                },
+            },
+        );
+    }
+    for pad in 0..4 {
+        send(&mut h, Command::PadOn { pad, velocity: 1.0 });
+    }
+    render_secs(&mut e, 0.05);
+    // Pad 2 is released (still sounding); the new hit must take its voice, not the oldest.
+    send(&mut h, Command::PadOff { pad: 2 });
+    render_secs(&mut e, 0.05);
+    send(
+        &mut h,
+        Command::PadOn {
+            pad: 4,
+            velocity: 1.0,
+        },
+    );
+    render_secs(&mut e, 0.05);
+    // Pad 0 (the oldest) must still sound: release everything else and wait.
+    for pad in [1, 3, 4] {
+        send(&mut h, Command::PadOff { pad });
+    }
+    render_secs(&mut e, 2.5);
+    assert_eq!(h.snapshot().active_voices, 1);
+}
+
+fn looped_pad(h: &mut EngineHandle, mode: LoopMode, release_ms: f32) {
+    let audio = Arc::new(tone(SR, 1_000.0, 0.5));
+    let mut samples = Box::new(PadSamples::default());
+    samples.samples[0] = Some(PadSample {
+        // 1 234 frames is not a whole number of 48-frame periods: the raw wrap would step.
+        sample_loop: Some(SampleLoop {
+            mode,
+            start: 4_800,
+            end: 4_800 + 1_234,
+        }),
+        ..PadSample::whole(audio)
+    });
+    send(h, Command::LoadPadSamples { pad: 0, samples });
+    send(
+        h,
+        Command::SetPadParams {
+            pad: 0,
+            params: PadParams {
+                mode: PadMode::Gate,
+                release_ms,
+                ..PadParams::default()
+            },
+        },
+    );
+}
+
+fn max_step(x: &[f32]) -> f32 {
+    x.windows(2).fold(0.0, |m, w| m.max((w[1] - w[0]).abs()))
+}
+
+#[test]
+fn sustain_loop_holds_the_note_without_steps_and_plays_out_on_release() {
+    let (mut h, mut e) = create_engine(config());
+    looped_pad(&mut h, LoopMode::Sustain, 5_000.0);
+    send(
+        &mut h,
+        Command::PadOn {
+            pad: 0,
+            velocity: 1.0,
+        },
+    );
+    let mut out = Out::new(BLOCK);
+    let mut steps = 0f32;
+    let mut level = 0f32;
+    assert_no_alloc(|| {
+        // 2 s held on a 0.5 s sample.
+        for i in 0..(2 * SR as usize / BLOCK) {
+            out.render(&mut e);
+            if i > 4 {
+                steps = steps.max(max_step(&out.ml));
+                level = level.max(peak(&out.ml));
+            }
+        }
+    });
+    assert_eq!(h.snapshot().active_voices, 1, "the loop must hold the note");
+    // A 1 kHz sine moves at most 2π·1000/48000 of its peak per frame.
+    let slope = level * std::f32::consts::TAU * 1_000.0 / SR as f32;
+    assert!(steps < slope * 1.15, "step {steps} vs sine slope {slope}");
+    // Released: leaves the loop and stops at the sample end, long before the 5 s release.
+    send(&mut h, Command::PadOff { pad: 0 });
+    render_secs(&mut e, 0.6);
+    assert_eq!(h.snapshot().active_voices, 0);
+}
+
+#[test]
+fn continuous_loop_keeps_looping_through_the_release() {
+    let (mut h, mut e) = create_engine(config());
+    looped_pad(&mut h, LoopMode::Continuous, 5_000.0);
+    send(
+        &mut h,
+        Command::PadOn {
+            pad: 0,
+            velocity: 1.0,
+        },
+    );
+    render_secs(&mut e, 1.0);
+    send(&mut h, Command::PadOff { pad: 0 });
+    render_secs(&mut e, 1.0);
+    assert_eq!(h.snapshot().active_voices, 1);
+}
+
+#[test]
+fn round_robin_alternatives_rotate_per_hit() {
+    let (mut h, mut e) = create_engine(config());
+    let dc = |v: f32| Arc::new(AudioBuffer::from_mono(SR, vec![v; SR as usize / 10]));
+    let mut samples = Box::new(PadSamples::default());
+    samples.samples[0] = Some(PadSample::whole(dc(0.1)));
+    samples.samples[1] = Some(PadSample {
+        gain: 3.0,
+        ..PadSample::whole(dc(0.1))
+    });
+    send(&mut h, Command::LoadPadSamples { pad: 5, samples });
+    let mut levels = Vec::new();
+    for _ in 0..4 {
+        send(
+            &mut h,
+            Command::PadOn {
+                pad: 5,
+                velocity: 1.0,
+            },
+        );
+        let mut out = Out::new(BLOCK);
+        out.render(&mut e);
+        out.render(&mut e);
+        levels.push(peak(&out.ml));
+        render_secs(&mut e, 0.2);
+    }
+    assert!(
+        levels[1] > levels[0] * 2.5 && levels[3] > levels[2] * 2.5,
+        "{levels:?}"
+    );
+    assert!((levels[0] - levels[2]).abs() < 1e-4, "{levels:?}");
+}
+
+#[test]
+fn recording_tap_copies_the_master_without_allocating() {
+    let (mut h, mut e) = create_engine(config());
+    send(
+        &mut h,
+        Command::LoadPad {
+            pad: 0,
+            audio: Arc::new(tone(SR, 440.0, 2.0)),
+            start: 0,
+            end: 2 * SR as usize,
+        },
+    );
+    send(
+        &mut h,
+        Command::PadOn {
+            pad: 0,
+            velocity: 1.0,
+        },
+    );
+    let (tap, mut reader) = ssa_core::record_tap(SR as usize);
+    send(&mut h, Command::StartRecording(tap));
+    let mut out = Out::new(BLOCK);
+    let mut rendered = Vec::new();
+    for _ in 0..20 {
+        assert_no_alloc(|| out.render(&mut e));
+        for (l, r) in out.ml.iter().zip(&out.mr) {
+            rendered.extend([*l, *r]);
+        }
+    }
+    send(&mut h, Command::StopRecording);
+    assert_no_alloc(|| out.render(&mut e));
+    assert!(reader.is_closed());
+    let mut recorded = Vec::new();
+    reader.read_into(&mut recorded);
+    assert_eq!(recorded, rendered);
+    assert_eq!(reader.dropped_frames(), 0);
 }

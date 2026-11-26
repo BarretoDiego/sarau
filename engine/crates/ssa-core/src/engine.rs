@@ -13,6 +13,7 @@ use ssa_stretch::{KeylockStretcher, StretchQuality};
 
 use crate::command::{BeatInfo, Command, DeckId, Event, Garbage, XfaderAssign};
 use crate::deck::Deck;
+use crate::record::RecordTap;
 use crate::sampler::Sampler;
 use crate::telemetry::{EngineSnapshot, Telemetry};
 use crate::{EngineConfig, HOT_CUES};
@@ -90,9 +91,12 @@ pub struct Engine {
     deck_r: Vec<f32>,
     pads_l: Vec<f32>,
     pads_r: Vec<f32>,
+    preview_l: Vec<f32>,
+    preview_r: Vec<f32>,
     vu_master: f32,
     vu_cue: f32,
     vu_pads: f32,
+    record: Option<Box<RecordTap>>,
 }
 
 /// Control-side half: send commands, read telemetry, free what the audio thread returns.
@@ -157,9 +161,12 @@ pub fn create_engine(config: EngineConfig) -> (EngineHandle, Engine) {
         deck_r: vec![0.0; config.max_block],
         pads_l: vec![0.0; config.max_block],
         pads_r: vec![0.0; config.max_block],
+        preview_l: vec![0.0; config.max_block],
+        preview_r: vec![0.0; config.max_block],
         vu_master: 0.0,
         vu_cue: 0.0,
         vu_pads: 0.0,
+        record: None,
         config: config.clone(),
     };
     let handle = EngineHandle {
@@ -408,6 +415,9 @@ impl Engine {
                 start,
                 end,
             } => self.sampler.load(pad, audio, start, end, &mut gc),
+            Command::LoadPadSamples { pad, samples } => {
+                self.sampler.load_samples(pad, samples, &mut gc);
+            }
             Command::ClearPad { pad } => self.sampler.clear(pad, &mut gc),
             Command::SetPadParams { pad, params } => self.sampler.set_params(pad, params),
             Command::PadOn { pad, velocity } => self.sampler.note_on(pad, velocity),
@@ -422,6 +432,18 @@ impl Engine {
                     .set_repeat(pad, interval_beats, swing, velocity);
             }
             Command::SetBpm(v) => self.sampler.set_bpm(v),
+            Command::StartRecording(tap) => {
+                if let Some(old) = self.record.replace(tap) {
+                    old.close();
+                    gc(Garbage::RecordTap(old));
+                }
+            }
+            Command::StopRecording => {
+                if let Some(old) = self.record.take() {
+                    old.close();
+                    gc(Garbage::RecordTap(old));
+                }
+            }
         }
     }
 
@@ -580,11 +602,14 @@ impl Engine {
             self.crossfader.next_value();
         }
 
-        // Pads bus.
+        // Pads bus (and the preview bus, rendered by the same sampler).
         let (pl, pr) = (&mut self.pads_l[..n], &mut self.pads_r[..n]);
+        let (vl, vr) = (&mut self.preview_l[..n], &mut self.preview_r[..n]);
         pl.fill(0.0);
         pr.fill(0.0);
-        self.sampler.render(pl, pr);
+        vl.fill(0.0);
+        vr.fill(0.0);
+        self.sampler.render(pl, pr, vl, vr);
         let mut pads_peak = 0f32;
         for i in 0..n {
             let v = self.pads_volume.next_value();
@@ -593,7 +618,14 @@ impl Engine {
             pads_peak = pads_peak.max((pl[i] * v).abs()).max((pr[i] * v).abs());
         }
         self.vu_pads = pads_peak.max(self.vu_pads * VU_DECAY);
-
+        // Preview: on air and in the headphones at unity whatever the cue mix
+        // (cue·(1−m) + master·m keeps it once either way).
+        for i in 0..n {
+            master_l[i] += vl[i];
+            master_r[i] += vr[i];
+            cue_l[i] += vl[i];
+            cue_r[i] += vr[i];
+        }
         // Headphones: blend cue with master (pre master-EQ/volume, like a hardware mixer).
         for i in 0..n {
             let m = self.cue_mix.next_value();
@@ -619,6 +651,9 @@ impl Engine {
             *r *= v;
         }
         self.limiter.process(master_l, master_r);
+        if let Some(tap) = self.record.as_mut() {
+            tap.push(master_l, master_r);
+        }
         let peak = master_l
             .iter()
             .chain(master_r.iter())
@@ -664,6 +699,10 @@ impl Engine {
             u32::try_from(self.sampler.active_voices()).unwrap_or(u32::MAX),
             Ordering::Relaxed,
         );
+        t.preview_voices.store(
+            u32::try_from(self.sampler.preview_voices()).unwrap_or(u32::MAX),
+            Ordering::Relaxed,
+        );
         t.limiter_gain.store(self.limiter.gain());
         if frames > 0 {
             #[expect(clippy::cast_precision_loss, reason = "block sizes are small")]
@@ -683,7 +722,7 @@ impl Default for EngineConfig {
             max_block: 4_096,
             decks: 2,
             pads: 128,
-            pad_voices: 64,
+            pad_voices: 128,
             command_capacity: 1_024,
             stretch_quality: StretchQuality::High,
         }

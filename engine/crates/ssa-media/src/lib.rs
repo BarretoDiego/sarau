@@ -16,4 +16,4 @@ mod wav;
 
 pub use decode::{Chunk, StreamingDecoder, decode_bytes, decode_file};
 pub use error::MediaError;
-pub use wav::{WavFormat, write_wav};
+pub use wav::{WavFormat, WavStreamWriter, write_wav};

@@ -16,13 +16,16 @@
 mod command;
 mod deck;
 mod engine;
+mod record;
 mod sampler;
 mod telemetry;
 
 pub use command::{
-    BeatInfo, Command, DeckId, Event, Garbage, PadId, PadMode, PadParams, XfaderAssign,
+    BeatInfo, Command, DeckId, Event, Garbage, LoopMode, MAX_PAD_SAMPLES, PadBus, PadId, PadMode,
+    PadParams, PadSample, PadSamples, SampleLoop, XfaderAssign,
 };
 pub use engine::{Engine, EngineHandle, create_engine};
+pub use record::{RecordReader, RecordTap, record_tap};
 pub use ssa_stretch::StretchQuality;
 pub use telemetry::{DeckSnapshot, EngineSnapshot};
 

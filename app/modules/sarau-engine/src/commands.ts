@@ -20,6 +20,45 @@ export type PadParams = {
   releaseMs?: number;
 };
 
+/** Instrument voice whose pads an Acervo instrument can replace (`docs/instrument-zones.md` §2). */
+/** Drum pieces in pad order (pads 128..135). */
+export type DrumPiece = 'kick' | 'snare' | 'closedHat' | 'openHat' | 'floorTom' | 'rackTom' | 'clap' | 'crash';
+
+export type InstrumentVoice = 'piano' | 'nylon' | 'steel' | 'electric' | 'bass' | 'strings' | 'drums';
+
+/**
+ * One sample zone of `loadInstrumentZones`: a server zone (`GET /v1/items/{id}/instrument`)
+ * plus the local `path` of its downloaded blob. Extra server fields (`itemId`, `sha256`, …)
+ * are accepted and ignored.
+ */
+export type InstrumentZone = {
+  path: string;
+  lokey: number;
+  hikey: number;
+  rootKey: number;
+  /** Default 1. */
+  lovel?: number;
+  /** Default 127. */
+  hivel?: number;
+  /** Default 0. */
+  tuneCents?: number;
+  /** Default 0. */
+  gainDb?: number;
+  /** Drum piece from the server; wins over the GM note map. `ride`/`other` have no pad. */
+  piece?: DrumPiece | 'ride' | 'other' | null;
+  /** Sustain looping for gate-mode (melodic) pads; `one_shot` ignores note-off. */
+  loopMode?: 'no_loop' | 'one_shot' | 'loop_continuous' | 'loop_sustain' | null;
+  /** Loop `[loopStart, loopEnd)` in sample frames. */
+  loopStart?: number | null;
+  loopEnd?: number | null;
+  /** Round-robin: zones of the same key/velocity slot with `seqLength > 1` (or different rand ranges) rotate per hit, up to 4. */
+  seqPosition?: number;
+  seqLength?: number;
+  randLo?: number;
+  randHi?: number;
+  [extra: string]: unknown;
+};
+
 export type EngineCommand =
   // Decks
   | { type: 'play' | 'pause' | 'cue' | 'cuePress' | 'cueRelease'; deck: number }
@@ -57,6 +96,21 @@ export type EngineCommand =
   | { type: 'padOff'; pad: number }
   | { type: 'noteRepeat'; pad: number | null; intervalBeats?: number; swing?: number; velocity?: number }
   | { type: 'setBpm'; bpm: number }
+  /** Builds the synthesised drums and melodic voices (pads 128–431). */
+  | { type: 'prepareInstruments' }
+  // Acervo instruments (pads 128–143 drums, 144+ melodic) and library preview
+  /** Returns a job id; answers `instrumentVoiceReady` / `instrumentVoiceFailed` / `loadSuperseded`. */
+  | { type: 'loadInstrumentZones'; voice: InstrumentVoice; zones: InstrumentZone[] }
+  /** Returns a job id; answers `instrumentVoiceReset`. */
+  | { type: 'resetInstrumentVoice'; voice: InstrumentVoice }
+  /** Returns a job id; answers `previewStarted` then `previewEnded`. `maxSecs` default 12 (max 60). */
+  | { type: 'previewPlay'; path: string; startSecs?: number; maxSecs?: number }
+  | { type: 'previewStop' }
+  // Recording: post-limiter master → 24-bit WAV at the engine rate (`'wav'` = `'wav24'`; FLAC is not supported yet).
+  /** Returns a job id; `recordStarted` is queued before it returns. Fails with `busy` while recording. */
+  | { type: 'recordStart'; path: string; format?: 'wav24' | 'wav' }
+  /** Returns the recording's job id; answers `recordStopped` (or `recordFailed`). */
+  | { type: 'recordStop' }
   // Live coding (ssa-pattern); `ast` is a document `{ schema: 1, root }`.
   | { type: 'patternSchedule'; slot: number; ast: unknown; quantize?: 'now' | 'cycle' | 'bar'; restart?: boolean }
   | { type: 'patternStop'; slot: number }
@@ -101,7 +155,25 @@ export type EngineEvent =
     }
   | { type: 'padLoaded'; job: number; pad: number; durationSecs: number; sampleRate: number }
   | { type: 'loadFailed'; job: number; target: 'deck' | 'pad'; deck?: number; pad?: number; message: string }
-  | { type: 'loadSuperseded'; job: number; deck: number }
+  /** A newer load for the same deck (`deck`) or instrument voice (`target: 'instrument'`, `voice`) won. */
+  | { type: 'loadSuperseded'; job: number; deck?: number; target?: 'instrument'; voice?: InstrumentVoice }
+  /**
+   * The voice now plays the Acervo samples. `zones` = zones in use (one velocity layer per
+   * note, plus round-robin variants), `pads` = pads replaced, `files` = distinct files decoded,
+   * `bytes` = decoded audio held, `roundRobin` = most alternatives on one pad.
+   */
+  | { type: 'instrumentVoiceReady'; job: number; voice: InstrumentVoice; zones: number; pads: number; files: number; bytes: number; roundRobin: number }
+  | { type: 'instrumentVoiceFailed'; job: number; voice: InstrumentVoice; message: string }
+  /** `resetInstrumentVoice` done: the synthesised sound is back. */
+  | { type: 'instrumentVoiceReset'; job: number; voice: InstrumentVoice }
+  | { type: 'previewStarted'; job: number; durationSecs: number; sampleRate: number }
+  /** `end`: played out; `stopped`: `previewStop` or cut by a newer preview; `error`: see `message`. */
+  | { type: 'previewEnded'; job: number; reason: 'end' | 'stopped' | 'error'; message?: string }
+  | { type: 'recordStarted'; job: number; path: string; sampleRate: number; format: 'wav24' }
+  /** `overruns` = frames lost to a full ring (0 normally); `limitReached` = stopped at the 4 GiB WAV limit. */
+  | { type: 'recordStopped'; job: number; path: string; durationSecs: number; frames: number; bytes: number; overruns: number; limitReached: boolean }
+  /** Write error; what was written up to then is kept and finalised. */
+  | { type: 'recordFailed'; job: number; path: string; message: string; durationSecs: number }
   /** A pattern event handed to the engine (for live highlighting; `frame` = when it sounds). */
   | {
       type: 'patternEvent';

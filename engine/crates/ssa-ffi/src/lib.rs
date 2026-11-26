@@ -24,7 +24,10 @@ mod instruments;
 #[cfg(feature = "jni")]
 mod jni;
 mod pattern;
+mod preview;
+mod recording;
 mod snapshot;
+mod zones;
 
 use std::ffi::{CStr, c_char};
 

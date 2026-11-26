@@ -39,6 +39,81 @@ pub enum PadMode {
     Gate,
 }
 
+/// Most sample alternatives a pad rotates through (round-robin).
+pub const MAX_PAD_SAMPLES: usize = 4;
+
+/// How a sample loops while its (gate-mode) note is held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoopMode {
+    /// Loops while held and through the release.
+    Continuous,
+    /// Loops while held; on release it plays on to the end of the sample.
+    Sustain,
+}
+
+/// Loop region of a sample, in source frames: `[start, end)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SampleLoop {
+    /// How the loop behaves.
+    pub mode: LoopMode,
+    /// First looped frame.
+    pub start: usize,
+    /// End of the loop (exclusive).
+    pub end: usize,
+}
+
+/// One sample alternative of a pad.
+#[derive(Clone, Debug)]
+pub struct PadSample {
+    /// Source audio (shared by `Arc` with other pads).
+    pub audio: Arc<AudioBuffer>,
+    /// First frame of the region.
+    pub start: usize,
+    /// End frame (exclusive).
+    pub end: usize,
+    /// Optional loop (gate-mode pads only).
+    pub sample_loop: Option<SampleLoop>,
+    /// Added to the pad's `pitch_semitones`.
+    pub pitch_semitones: f32,
+    /// Multiplies the pad's gain.
+    pub gain: f32,
+}
+
+impl PadSample {
+    /// A whole buffer, no loop, no offset.
+    #[must_use]
+    pub fn whole(audio: Arc<AudioBuffer>) -> Self {
+        let end = audio.frames();
+        Self {
+            audio,
+            start: 0,
+            end,
+            sample_loop: None,
+            pitch_semitones: 0.0,
+            gain: 1.0,
+        }
+    }
+}
+
+/// The alternatives a pad cycles through, one per hit in order (round-robin).
+/// Boxed in [`Command::LoadPadSamples`]; the emptied box comes back as garbage.
+#[derive(Clone, Debug, Default)]
+pub struct PadSamples {
+    /// Filled from the front; `None` ends the list.
+    pub samples: [Option<PadSample>; MAX_PAD_SAMPLES],
+}
+
+/// Output bus of a pad.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PadBus {
+    /// The pads bus (pads volume, master).
+    #[default]
+    Pads,
+    /// Library preview: master and headphones at unity, ignoring the pads volume
+    /// (like a PFL'd channel that is also on air).
+    Preview,
+}
+
 /// Per-pad sound parameters.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PadParams {
@@ -58,6 +133,8 @@ pub struct PadParams {
     pub attack_ms: f32,
     /// Release time in ms (gate release and choke).
     pub release_ms: f32,
+    /// Output bus.
+    pub bus: PadBus,
 }
 
 impl Default for PadParams {
@@ -71,6 +148,7 @@ impl Default for PadParams {
             mono: false,
             attack_ms: 0.5,
             release_ms: 40.0,
+            bus: PadBus::Pads,
         }
     }
 }
@@ -293,6 +371,13 @@ pub enum Command {
         /// End frame (exclusive).
         end: usize,
     },
+    /// Assigns up to [`MAX_PAD_SAMPLES`] alternatives (round-robin, loops) to a pad.
+    LoadPadSamples {
+        /// Target pad.
+        pad: PadId,
+        /// Alternatives, built off-thread.
+        samples: Box<PadSamples>,
+    },
     /// Removes a pad's sample.
     ClearPad {
         /// Target pad.
@@ -330,6 +415,10 @@ pub enum Command {
     },
     /// Tempo of the pads clock (note repeat).
     SetBpm(f64),
+    /// Starts copying the post-limiter master into the tap (replaces a previous tap).
+    StartRecording(Box<crate::record::RecordTap>),
+    /// Removes the recording tap (closed, then handed back as garbage).
+    StopRecording,
 }
 
 /// A command scheduled for an exact engine frame (`None` = as soon as possible).
@@ -348,4 +437,8 @@ pub enum Garbage {
     Audio(Arc<AudioBuffer>),
     /// A stretcher from a previous load.
     Stretcher(Box<KeylockStretcher>),
+    /// The (emptied) box of a [`Command::LoadPadSamples`].
+    PadSamples(Box<PadSamples>),
+    /// A recording tap that left the engine.
+    RecordTap(Box<crate::record::RecordTap>),
 }

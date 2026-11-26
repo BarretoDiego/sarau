@@ -10,6 +10,10 @@ use ssa_dsp::{CrossfaderCurve, EqBand, EqBandKind, EqPreset};
 use ssa_io::CueRouting;
 
 use crate::error::{FfiError, FfiResult, SSA_ERR_INVALID_JSON};
+use crate::zones::{InstrumentVoice, Zone, ZoneLoopMode};
+
+/// Most zones one `loadInstrumentZones` accepts.
+const MAX_ZONES: usize = 4_096;
 
 /// Crossfader side as written in JSON.
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -154,6 +158,7 @@ impl JsonPadParams {
             mono: self.mono.unwrap_or(d.mono),
             attack_ms: self.attack_ms.unwrap_or(d.attack_ms),
             release_ms: self.release_ms.unwrap_or(d.release_ms),
+            bus: d.bus,
         };
         for (v, n) in [
             (p.gain, "gain"),
@@ -165,6 +170,132 @@ impl JsonPadParams {
             finite32(v, n)?;
         }
         Ok(p)
+    }
+}
+
+/// One sample zone of `loadInstrumentZones` (`docs/instrument-zones.md` §2). Other fields
+/// the server sends with a zone (`itemId`, `sha256`, …) are ignored, so the app may spread
+/// the server's zone and add `path`.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct JsonZone {
+    path: String,
+    lokey: i64,
+    hikey: i64,
+    root_key: i64,
+    #[serde(default = "default_lovel")]
+    lovel: i64,
+    #[serde(default = "default_hivel")]
+    hivel: i64,
+    #[serde(default)]
+    tune_cents: f32,
+    #[serde(default)]
+    gain_db: f32,
+    /// Drum piece (`kick`, `snare`, `closedHat`, `openHat`, `floorTom`, `rackTom`, `clap`,
+    /// `crash`; `ride`/`other` have no pad). `null` = use the GM note map.
+    #[serde(default)]
+    piece: Option<String>,
+    /// `no_loop | one_shot | loop_continuous | loop_sustain`.
+    #[serde(default)]
+    loop_mode: Option<String>,
+    /// Loop `[loopStart, loopEnd)` in sample frames.
+    #[serde(default)]
+    loop_start: Option<f64>,
+    #[serde(default)]
+    loop_end: Option<f64>,
+    #[serde(default)]
+    seq_position: Option<i64>,
+    #[serde(default)]
+    seq_length: Option<i64>,
+    #[serde(default)]
+    rand_lo: Option<f32>,
+    #[serde(default)]
+    rand_hi: Option<f32>,
+}
+
+/// App drum pieces in pad order (`docs/instrument-zones.md` §2).
+const DRUM_PIECES: [&str; 8] = [
+    "kick",
+    "snare",
+    "closedHat",
+    "openHat",
+    "floorTom",
+    "rackTom",
+    "clap",
+    "crash",
+];
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "checked finite and non-negative, saturating"
+)]
+fn frame_index(v: Option<f64>) -> Option<usize> {
+    v.filter(|v| v.is_finite() && *v >= 0.0).map(|v| v as usize)
+}
+
+fn default_lovel() -> i64 {
+    1
+}
+fn default_hivel() -> i64 {
+    127
+}
+
+impl JsonZone {
+    fn to_zone(&self, index: usize) -> FfiResult<Zone> {
+        let midi = |v: i64, name: &str| {
+            u8::try_from(v)
+                .ok()
+                .filter(|v| *v <= 127)
+                .ok_or_else(|| FfiError::invalid(format!("zone {index}: {name} must be 0..127")))
+        };
+        let (lokey, hikey) = (midi(self.lokey, "lokey")?, midi(self.hikey, "hikey")?);
+        let (lovel, hivel) = (midi(self.lovel, "lovel")?, midi(self.hivel, "hivel")?);
+        if lokey > hikey || lovel > hivel {
+            return Err(FfiError::invalid(format!(
+                "zone {index}: lokey/lovel must not exceed hikey/hivel"
+            )));
+        }
+        if self.path.is_empty() {
+            return Err(FfiError::invalid(format!("zone {index}: empty path")));
+        }
+        let loop_mode = match self.loop_mode.as_deref() {
+            Some("one_shot") => ZoneLoopMode::OneShot,
+            Some("loop_continuous") => ZoneLoopMode::Continuous,
+            Some("loop_sustain") => ZoneLoopMode::Sustain,
+            Some("no_loop") | None => ZoneLoopMode::NoLoop,
+            Some(other) => {
+                return Err(FfiError::invalid(format!(
+                    "zone {index}: unknown loopMode {other:?}"
+                )));
+            }
+        };
+        let loop_frames = match (frame_index(self.loop_start), frame_index(self.loop_end)) {
+            (Some(a), Some(b)) if b > a => Some((a, b)),
+            _ => None,
+        };
+        let seq = |v: Option<i64>| v.and_then(|v| u32::try_from(v).ok()).unwrap_or(1).max(1);
+        let rand = |v: Option<f32>, d: f32| v.filter(|v| v.is_finite()).unwrap_or(d);
+        Ok(Zone {
+            piece: self
+                .piece
+                .as_deref()
+                .map(|p| DRUM_PIECES.iter().position(|n| *n == p)),
+            loop_mode,
+            loop_frames,
+            seq_position: seq(self.seq_position),
+            seq_length: seq(self.seq_length),
+            rand_lo: rand(self.rand_lo, 0.0),
+            rand_hi: rand(self.rand_hi, 1.0),
+            path: self.path.clone().into(),
+            lokey,
+            hikey,
+            root_key: midi(self.root_key, "rootKey")?,
+            lovel,
+            hivel,
+            tune_cents: finite32(self.tune_cents, "tuneCents")?.clamp(-4_800.0, 4_800.0),
+            gain_db: finite32(self.gain_db, "gainDb")?.clamp(-96.0, 24.0),
+        })
     }
 }
 
@@ -335,6 +466,32 @@ pub(crate) enum JsonCommand {
     },
     /// Prepares the built-in drum and pitched sample banks asynchronously.
     PrepareInstruments,
+    /// Replaces a synthesised instrument voice with sampled zones (decoded in background).
+    LoadInstrumentZones {
+        voice: InstrumentVoice,
+        zones: Vec<JsonZone>,
+    },
+    /// Puts the synthesised sound of a voice back.
+    ResetInstrumentVoice {
+        voice: InstrumentVoice,
+    },
+    /// Library preview on master and headphones; a new preview cuts the previous one.
+    PreviewPlay {
+        path: String,
+        #[serde(default)]
+        start_secs: f64,
+        #[serde(default = "default_preview_secs")]
+        max_secs: f64,
+    },
+    PreviewStop,
+    // Recording
+    /// Records the post-limiter master to `path` (24-bit WAV at the engine rate).
+    RecordStart {
+        path: String,
+        #[serde(default)]
+        format: crate::recording::RecordFormat,
+    },
+    RecordStop,
     ClearPad {
         pad: usize,
     },
@@ -405,6 +562,10 @@ fn default_quantize() -> JsonQuantize {
     JsonQuantize::Cycle
 }
 
+fn default_preview_secs() -> f64 {
+    crate::preview::DEFAULT_PREVIEW_SECS
+}
+
 fn neg_one() -> f64 {
     -1.0
 }
@@ -444,6 +605,22 @@ pub(crate) enum Action {
         end_secs: f64,
     },
     PrepareInstruments,
+    LoadInstrumentZones {
+        voice: InstrumentVoice,
+        zones: Vec<Zone>,
+    },
+    ResetInstrumentVoice(InstrumentVoice),
+    PreviewPlay {
+        path: String,
+        start_secs: f64,
+        max_secs: f64,
+    },
+    PreviewStop,
+    RecordStart {
+        path: String,
+        format: crate::recording::RecordFormat,
+    },
+    RecordStop,
     /// Engine BPM; the pattern clock follows (`cps = bpm / 240`).
     Bpm(f64),
     PatternSchedule {
@@ -712,6 +889,41 @@ impl JsonCommand {
                 end_secs: finite64(end_secs, "endSecs")?,
             }),
             Self::PrepareInstruments => Ok(Action::PrepareInstruments),
+            Self::LoadInstrumentZones { voice, zones } => {
+                if zones.is_empty() || zones.len() > MAX_ZONES {
+                    return Err(FfiError::invalid(format!(
+                        "loadInstrumentZones needs 1..={MAX_ZONES} zones"
+                    )));
+                }
+                let zones = zones
+                    .iter()
+                    .enumerate()
+                    .map(|(i, z)| z.to_zone(i))
+                    .collect::<FfiResult<Vec<_>>>()?;
+                Ok(Action::LoadInstrumentZones { voice, zones })
+            }
+            Self::ResetInstrumentVoice { voice } => Ok(Action::ResetInstrumentVoice(voice)),
+            Self::PreviewPlay {
+                path,
+                start_secs,
+                max_secs,
+            } => {
+                if path.is_empty() {
+                    return Err(FfiError::invalid("previewPlay needs a path"));
+                }
+                let max_secs = finite64(max_secs, "maxSecs")?;
+                if max_secs <= 0.0 {
+                    return Err(FfiError::invalid("maxSecs must be > 0"));
+                }
+                Ok(Action::PreviewPlay {
+                    path,
+                    start_secs: finite64(start_secs, "startSecs")?.max(0.0),
+                    max_secs: max_secs.min(crate::preview::MAX_PREVIEW_SECS),
+                })
+            }
+            Self::PreviewStop => Ok(Action::PreviewStop),
+            Self::RecordStart { path, format } => Ok(Action::RecordStart { path, format }),
+            Self::RecordStop => Ok(Action::RecordStop),
             Self::ClearPad { pad } => one(Command::ClearPad { pad: pad_ok(pad)? }),
             Self::SetPadParams { pad, params } => one(Command::SetPadParams {
                 pad: pad_ok(pad)?,
@@ -849,6 +1061,46 @@ mod tests {
                 Command::CuePress { deck: 0 },
                 Command::CueRelease { deck: 0 }
             ]
+        ));
+    }
+
+    #[test]
+    fn instrument_zones_and_preview_parse() {
+        const LIMITS: Limits = Limits {
+            decks: 2,
+            pads: 432,
+        };
+        let a = parse(
+            r#"{"type":"loadInstrumentZones","voice":"piano","zones":[{"path":"/a.flac","lokey":36,"hikey":38,"rootKey":37,"lovel":1,"hivel":127,"tuneCents":-10,"gainDb":-3,"sha256":"x"}]}"#,
+        )
+        .unwrap()
+        .into_action(LIMITS)
+        .unwrap();
+        let Action::LoadInstrumentZones { voice, zones } = a else {
+            panic!()
+        };
+        assert_eq!(voice, InstrumentVoice::Piano);
+        assert_eq!((zones[0].root_key, zones[0].tune_cents), (37, -10.0));
+        assert!(
+            parse(r#"{"type":"loadInstrumentZones","voice":"piano","zones":[{"path":"/a","lokey":40,"hikey":38,"rootKey":39}]}"#)
+                .unwrap()
+                .into_action(LIMITS)
+                .is_err()
+        );
+        assert!(parse(r#"{"type":"resetInstrumentVoice","voice":"tuba"}"#).is_err());
+        let a = parse(r#"{"type":"previewPlay","path":"/x.flac"}"#)
+            .unwrap()
+            .into_action(LIMITS)
+            .unwrap();
+        assert!(
+            matches!(a, Action::PreviewPlay { start_secs, max_secs, .. } if start_secs == 0.0 && max_secs == 12.0)
+        );
+        assert!(matches!(
+            parse(r#"{"type":"previewStop"}"#)
+                .unwrap()
+                .into_action(LIMITS)
+                .unwrap(),
+            Action::PreviewStop
         ));
     }
 

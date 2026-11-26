@@ -6,14 +6,24 @@ use std::sync::Arc;
 use ssa_core::{PadMode, PadParams};
 use ssa_dsp::AudioBuffer;
 
-const DRUM_START: usize = 128;
-const MELODIC_START: usize = 144;
-const FIRST_MIDI: i32 = 36;
+pub(crate) const DRUM_START: usize = 128;
+/// Drum pieces (pads `DRUM_START..DRUM_START + DRUM_PIECES`).
+pub(crate) const DRUM_PIECES: usize = 8;
+pub(crate) const MELODIC_START: usize = 144;
+/// Melodic voices (pads `MELODIC_START + voice * NOTES_PER_VOICE + note - FIRST_MIDI`).
+pub(crate) const MELODIC_VOICES: usize = 6;
+pub(crate) const FIRST_MIDI: i32 = 36;
 const NOTES_PER_ANCHOR: usize = 16;
 const ANCHORS: [i32; 3] = [44, 60, 76];
-const NOTES_PER_VOICE: usize = 48;
+pub(crate) const NOTES_PER_VOICE: usize = 48;
 const SAMPLE_RATE: u32 = 24_000;
-pub(crate) const REQUIRED_PADS: usize = MELODIC_START + 6 * NOTES_PER_VOICE;
+pub(crate) const REQUIRED_PADS: usize = MELODIC_START + MELODIC_VOICES * NOTES_PER_VOICE;
+/// Library preview: two pads right after the instruments, alternated so a new preview
+/// can fade the previous one out instead of cutting it.
+pub(crate) const PREVIEW_PAD: usize = REQUIRED_PADS;
+pub(crate) const PREVIEW_PADS: usize = 2;
+/// Sampler slots the engine always allocates (user pads + instruments + preview).
+pub(crate) const ENGINE_PADS: usize = PREVIEW_PAD + PREVIEW_PADS;
 
 #[derive(Debug, Default)]
 pub(crate) enum KitState {
@@ -276,34 +286,59 @@ fn buffer(duration_ms: u32, fade: f64, mut signal: impl FnMut(f64) -> f64) -> Ar
     Arc::new(AudioBuffer::from_mono(SAMPLE_RATE, samples))
 }
 
+/// Synthesised params of drum piece `index` (`0..DRUM_PIECES`: kick, snare, closed hat,
+/// open hat, floor tom, rack tom, clap, crash).
+pub(crate) fn drum_params(index: usize) -> PadParams {
+    Drum::ALL.get(index).copied().unwrap_or(Drum::Kick).params()
+}
+
+fn drum_pad(i: usize, drum: Drum) -> InstrumentPad {
+    InstrumentPad {
+        id: DRUM_START + i,
+        audio: drum.sample(0x13a5_0e79u32.rotate_left(u32::try_from(i).unwrap_or(0))),
+        params: drum.params(),
+    }
+}
+
+/// The synthesised pad of drum piece `index`.
+pub(crate) fn synth_drum_pad(index: usize) -> Option<InstrumentPad> {
+    Drum::ALL.get(index).map(|d| drum_pad(index, *d))
+}
+
+fn voice_pads(voice_index: usize, voice: Voice) -> impl Iterator<Item = InstrumentPad> {
+    ANCHORS
+        .into_iter()
+        .enumerate()
+        .flat_map(move |(anchor_index, anchor)| {
+            let audio = voice.sample(anchor);
+            (0..NOTES_PER_ANCHOR).map(move |note| {
+                let offset = anchor_index * NOTES_PER_ANCHOR + note;
+                let midi = FIRST_MIDI + i32::try_from(offset).unwrap_or_default();
+                InstrumentPad {
+                    id: MELODIC_START + voice_index * NOTES_PER_VOICE + offset,
+                    audio: Arc::clone(&audio),
+                    params: voice.params(midi - anchor),
+                }
+            })
+        })
+}
+
+/// The synthesised pads of melodic voice `index` (`0..MELODIC_VOICES`).
+pub(crate) fn synth_voice_pads(index: usize) -> Vec<InstrumentPad> {
+    Voice::ALL
+        .get(index)
+        .map(|v| voice_pads(index, *v).collect())
+        .unwrap_or_default()
+}
+
 pub(crate) fn pads() -> impl Iterator<Item = InstrumentPad> {
     let drums = Drum::ALL
         .into_iter()
         .enumerate()
-        .map(|(i, drum)| InstrumentPad {
-            id: DRUM_START + i,
-            audio: drum.sample(0x13a5_0e79u32.rotate_left(u32::try_from(i).unwrap_or(0))),
-            params: drum.params(),
-        });
+        .map(|(i, drum)| drum_pad(i, drum));
     let melodic = Voice::ALL
         .into_iter()
         .enumerate()
-        .flat_map(|(voice_index, voice)| {
-            ANCHORS
-                .into_iter()
-                .enumerate()
-                .flat_map(move |(anchor_index, anchor)| {
-                    let audio = voice.sample(anchor);
-                    (0..NOTES_PER_ANCHOR).map(move |note| {
-                        let offset = anchor_index * NOTES_PER_ANCHOR + note;
-                        let midi = FIRST_MIDI + i32::try_from(offset).unwrap_or_default();
-                        InstrumentPad {
-                            id: MELODIC_START + voice_index * NOTES_PER_VOICE + offset,
-                            audio: Arc::clone(&audio),
-                            params: voice.params(midi - anchor),
-                        }
-                    })
-                })
-        });
+        .flat_map(|(voice_index, voice)| voice_pads(voice_index, voice));
     drums.chain(melodic)
 }

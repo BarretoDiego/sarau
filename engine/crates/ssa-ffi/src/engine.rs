@@ -23,7 +23,10 @@ use crate::error::{
 };
 use crate::instruments::{self, KitState};
 use crate::pattern::{PatternPlayer, PatternState};
+use crate::preview::PreviewState;
+use crate::recording::RecordingState;
 use crate::snapshot::{self, SsaOutputInfo, SsaSnapshot};
+use crate::zones::{InstrumentVoice, VoiceTable};
 
 /// Events kept for `ssa_poll_events` before the oldest are dropped.
 const MAX_PENDING_EVENTS: usize = 1024;
@@ -135,7 +138,17 @@ pub(crate) struct Shared {
     peaks: Mutex<Vec<Option<DeckPeaks>>>,
     deck_generation: Vec<AtomicU64>,
     pad_cache: Mutex<HashMap<PathBuf, Weak<AudioBuffer>>>,
+    /// Acervo zone buffers by path (truncated decodes, separate from `pad_cache`).
+    pub(crate) zone_cache: Mutex<HashMap<PathBuf, Weak<AudioBuffer>>>,
     instrument_kit: Mutex<KitState>,
+    /// Instrument pads holding Acervo samples. Locked while their commands are sent, so the
+    /// synthesised kit and zone loads never interleave on a pad.
+    pub(crate) voices: Mutex<VoiceTable>,
+    /// Bumped by every load/reset of a voice; older jobs see they were superseded.
+    pub(crate) voice_generation: [AtomicU64; InstrumentVoice::COUNT],
+    pub(crate) preview: Mutex<PreviewState>,
+    pub(crate) preview_generation: AtomicU64,
+    pub(crate) recording: Mutex<RecordingState>,
     pub(crate) pattern: Mutex<PatternState>,
     /// The pattern scheduler runs on its own thread (off: the caller drives `ssa_pattern_tick`).
     pub(crate) pattern_auto_tick: AtomicBool,
@@ -186,11 +199,13 @@ fn routing_code(r: CueRouting) -> u32 {
 }
 
 impl SsaEngine {
-    pub(crate) fn new(config: EngineConfig) -> Self {
+    pub(crate) fn new(mut config: EngineConfig) -> Self {
         let limits = Limits {
             decks: config.decks,
             pads: config.pads,
         };
+        // The preview pads always exist, outside what commands may address.
+        config.pads = config.pads.max(instruments::ENGINE_PADS);
         let sample_rate = config.sample_rate;
         let decks = config.decks;
         let (handle, engine) = create_engine(config);
@@ -211,7 +226,13 @@ impl SsaEngine {
                 peaks: Mutex::new(vec![None; decks]),
                 deck_generation: (0..decks).map(|_| AtomicU64::new(0)).collect(),
                 pad_cache: Mutex::new(HashMap::new()),
+                zone_cache: Mutex::new(HashMap::new()),
                 instrument_kit: Mutex::new(KitState::Empty),
+                voices: Mutex::new(VoiceTable::default()),
+                voice_generation: std::array::from_fn(|_| AtomicU64::new(0)),
+                preview: Mutex::new(PreviewState::default()),
+                preview_generation: AtomicU64::new(0),
+                recording: Mutex::new(RecordingState::default()),
                 pattern: Mutex::new(PatternState::new(sample_rate)),
                 pattern_auto_tick: AtomicBool::new(true),
                 pattern_thread: AtomicBool::new(false),
@@ -446,6 +467,25 @@ impl SsaEngine {
                 end_secs,
             } => Shared::load_pad_file(&self.shared, pad, path, start_secs, end_secs),
             Action::PrepareInstruments => Shared::prepare_instruments(&self.shared),
+            Action::LoadInstrumentZones { voice, zones } => {
+                Shared::load_instrument_zones(&self.shared, voice, zones)
+            }
+            Action::ResetInstrumentVoice(voice) => {
+                Shared::reset_instrument_voice(&self.shared, voice)
+            }
+            Action::PreviewPlay {
+                path,
+                start_secs,
+                max_secs,
+            } => Shared::preview_play(&self.shared, path, start_secs, max_secs),
+            Action::PreviewStop => {
+                self.shared.preview_stop();
+                Ok(0)
+            }
+            Action::RecordStart { path, format } => {
+                Shared::record_start(&self.shared, path, format)
+            }
+            Action::RecordStop => self.shared.record_stop(),
         }
     }
 
@@ -507,6 +547,9 @@ impl Drop for SsaEngine {
         // Stop the device before the slot can be freed (the slot outlives us via the Arc anyway).
         let mut out = lock(&self.output);
         drop(out.stream.take());
+        drop(out);
+        // No block renders any more: finalise the recording with what is queued.
+        self.shared.record_shutdown();
     }
 }
 
@@ -603,7 +646,7 @@ impl Shared {
         })
     }
 
-    fn next_job(&self) -> i32 {
+    pub(crate) fn next_job(&self) -> i32 {
         self.next_job.fetch_add(1, Ordering::Relaxed)
     }
 
@@ -650,29 +693,17 @@ impl Shared {
         Ok(job)
     }
 
-    #[expect(
-        clippy::result_large_err,
-        reason = "the rejected command is handed back for retry, control thread only"
-    )]
+    /// Loads the synthesised kit, leaving pads that already hold Acervo samples alone.
     fn load_instrument_pads(&self) -> bool {
         for slot in instruments::pads() {
-            let pad = slot.id;
-            let end = slot.audio.frames();
-            if !self.send_retrying(|h| {
-                h.send(Command::LoadPad {
-                    pad,
-                    audio: slot.audio,
-                    start: 0,
-                    end,
-                })
-            }) || !self.send_retrying(|h| {
-                h.send(Command::SetPadParams {
-                    pad,
-                    params: slot.params,
-                })
-            }) {
+            let voices = lock(&self.voices);
+            if voices.is_overridden(slot.id) {
+                continue;
+            }
+            if !self.send_synth(slot) {
                 return false;
             }
+            drop(voices);
         }
         true
     }
@@ -698,7 +729,10 @@ impl Shared {
     }
 
     /// Sends a command built by `first`, retrying a full queue for up to [`LOAD_RETRY`].
-    fn send_retrying(&self, first: impl FnOnce(&mut EngineHandle) -> Result<(), Command>) -> bool {
+    pub(crate) fn send_retrying(
+        &self,
+        first: impl FnOnce(&mut EngineHandle) -> Result<(), Command>,
+    ) -> bool {
         let deadline = Instant::now() + LOAD_RETRY;
         let mut pending = match first(&mut lock(&self.handle)) {
             Ok(()) => return true,
