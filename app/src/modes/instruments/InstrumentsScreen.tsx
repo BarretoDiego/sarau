@@ -1,0 +1,207 @@
+import { File, Paths } from 'expo-file-system';
+import { isAvailableAsync, shareAsync } from 'expo-sharing';
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentRef } from 'react';
+import { ActivityIndicator, Platform, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useRouter } from '../../nav/router';
+import { ControlButton, Fader, Segmented } from '../../ui/controls';
+import { usePaletteFor } from '../../ui/cover';
+import { Screen, TopBar } from '../../ui/screen';
+import { Sheet } from '../../ui/sheet';
+import { GlassSurface } from '../../vendor/vitrola/glass';
+import { usePalette } from '../../vendor/vitrola/primitives';
+import { DrumInstrument } from './DrumInstrument';
+import { MelodicInstrument } from './MelodicInstrument';
+import { encodeInstrumentMidi } from './instrument-midi';
+import { useInstruments } from './instrument-session';
+
+const INSTRUMENTS = [
+  { id: 'keys', label: 'Teclas' },
+  { id: 'strings', label: 'Cordas' },
+  { id: 'drums', label: 'Bateria' },
+] as const;
+type Instrument = typeof INSTRUMENTS[number]['id'];
+const ARTWORK: Record<Instrument, string> = { keys: 'sarau-electric-piano', strings: 'sarau-nylon-strings', drums: 'sarau-drum-machine' };
+
+export function InstrumentsScreen() {
+  const theme = usePalette();
+  const insets = useSafeAreaInsets();
+  const { width, height, fontScale } = useWindowDimensions();
+  const { route, go, back } = useRouter();
+  const active = route === 'instruments';
+  const [instrument, setInstrument] = useState<Instrument>('keys');
+  const instrumentScroll = useRef<ComponentRef<typeof ScrollView>>(null);
+  const [bpm, setBpm] = useState(92);
+  const [showTempo, setShowTempo] = useState(false);
+  const [showTake, setShowTake] = useState(false);
+  const artwork = usePaletteFor(ARTWORK[instrument]);
+  const { kit, prepare, audio, error, recording, toggleRecording, take, playingTake, playTake } = useInstruments();
+  const landscape = width > height;
+  const horizontal = landscape && width - insets.left - insets.right >= 566;
+  const compact = width < 410 || horizontal || fontScale >= 1.3 || Boolean(take);
+  const stackedActions = !horizontal && (fontScale >= 1.7
+    || fontScale >= 1.3 && (width < 385 || Boolean(take))
+    || Boolean(take) && width < 365);
+  const previousLandscape = useRef(landscape);
+
+  useLayoutEffect(() => {
+    const rotated = previousLandscape.current !== landscape;
+    previousLandscape.current = landscape;
+    if (rotated && active && instrument !== 'drums' && audio.enabled) audio.stop();
+  }, [active, audio, instrument, landscape]);
+
+  useEffect(() => {
+    if (active && kit === 'idle') prepare();
+    if (!active) {
+      setShowTempo(false);
+      setShowTake(false);
+    }
+  }, [active, kit, prepare]);
+
+  const selectInstrument = (next: Instrument) => {
+    if (next === instrument) return;
+    audio.stop();
+    instrumentScroll.current?.scrollTo({ y: 0, animated: false });
+    setInstrument(next);
+  };
+
+  const tabs = <Segmented options={INSTRUMENTS} value={instrument} onChange={selectInstrument} label="Instrumento" />;
+  const actions = <View style={[styles.actions, stackedActions && styles.stackedActions]}>
+    <ControlButton label={`Ajustar andamento, ${bpm} BPM`} icon="metronome" text={compact ? String(bpm) : `${bpm} BPM`}
+      onPress={() => setShowTempo(true)} />
+    <ControlButton label={recording ? 'Finalizar gravação' : 'Gravar tomada'} icon={recording ? 'stop' : 'record'}
+      text={compact ? undefined : recording ? 'Finalizar' : 'Gravar'} color={theme.danger}
+      disabled={kit !== 'ready' || playingTake} active={recording} onPress={() => toggleRecording(bpm)} />
+    {take ? <ControlButton label="Abrir tomada MIDI" icon="library"
+      active={playingTake} onPress={() => setShowTake(true)} /> : null}
+  </View>;
+
+  return (
+    <Screen palette={artwork} glowHeight={height < 480 ? 145 : 270}>
+      {horizontal ? <GlassSurface style={[styles.landscapeBar, {
+        marginTop: insets.top + 4, marginLeft: insets.left + 12, marginRight: insets.right + 12,
+      }]}>
+        <ControlButton label="Voltar" icon="back" onPress={back} />
+        <View style={styles.landscapeTabs}>{tabs}</View>
+        {actions}
+      </GlassSurface> : <TopBar title="Instrumentos" compact={compact}
+        stackedActions={stackedActions}
+        subtitle={recording ? 'Gravando a tomada' : kit === 'demo' ? 'Demonstração sem áudio' : undefined}
+        right={actions} />}
+      <ScrollView ref={instrumentScroll} keyboardShouldPersistTaps="handled" style={{ marginBottom: insets.bottom }} contentContainerStyle={[styles.content, {
+        paddingLeft: insets.left + 12, paddingRight: insets.right + 12, paddingBottom: 16,
+      }]}>
+        {horizontal ? null : tabs}
+        {kit === 'loading' || kit === 'idle' ? <View style={[styles.state, { backgroundColor: theme.surface }]}>
+          <ActivityIndicator color={theme.accent} />
+          <Text accessibilityLiveRegion="polite" style={{ color: theme.muted }}>Preparando timbres…</Text>
+        </View> : kit === 'failed' || kit === 'unavailable' ? <View style={[styles.state, { backgroundColor: theme.surface }]}>
+          <Text accessibilityLiveRegion="polite" style={{ color: theme.ink }}>
+            {kit === 'failed' ? 'Os timbres não carregaram.' : 'Instrumentos precisam do motor de áudio nativo.'}
+          </Text>
+          {kit === 'failed' ? <ControlButton label="Tentar carregar os timbres novamente" text="Tentar novamente" onPress={prepare} /> : null}
+        </View> : null}
+        {error ? <Text accessibilityLiveRegion="polite" style={[styles.error, { color: theme.danger }]}>{error}</Text> : null}
+        {INSTRUMENTS.map(({ id }) => {
+          const visible = id === instrument;
+          const playing = active && visible;
+          return (
+            <View key={id} style={!visible && styles.hidden} pointerEvents={playing ? 'auto' : 'none'}
+              accessibilityElementsHidden={!playing} importantForAccessibility={playing ? 'auto' : 'no-hide-descendants'}>
+              {id === 'drums' ? <DrumInstrument audio={audio} bpm={bpm} active={playing} />
+                : <MelodicInstrument kind={id} audio={audio} bpm={bpm} active={playing} />}
+            </View>
+          );
+        })}
+      </ScrollView>
+      {active && showTake && take ? <Sheet visible title="Tomada MIDI" heightRatio={horizontal ? 0.64 : 0.38}
+        onClose={() => setShowTake(false)}>
+        <ScrollView contentContainerStyle={styles.takeSheet}>
+          <InstrumentTakeCard showTitle={false} onStudio={() => {
+            setShowTake(false);
+            go('studio');
+          }} />
+        </ScrollView>
+      </Sheet> : null}
+      {active && showTempo ? <Sheet visible title="Andamento" heightRatio={compact ? 0.74 : 0.42} onClose={() => setShowTempo(false)}>
+        <View style={styles.tempo}>
+          <Text style={[styles.bpm, { color: theme.ink }]}>{bpm} BPM</Text>
+          <Fader label="Andamento" orientation="horizontal" value={bpm} min={45} max={180} onChange={value => setBpm(Math.round(value))} valueText={`${bpm} BPM`} />
+        </View>
+      </Sheet> : null}
+    </Screen>
+  );
+}
+
+export function InstrumentTakeCard({ onStudio, showTitle = true }: { onStudio?: () => void; showTitle?: boolean }) {
+  const theme = usePalette();
+  const { take, recording, playingTake, takeError, playTake } = useInstruments();
+  const exportInProgress = useRef(false);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<{ takeId: number; message: string } | null>(null);
+  if (!take) return null;
+
+  const exportMidi = async () => {
+    if (exportInProgress.current) return;
+    exportInProgress.current = true;
+    setExporting(true);
+    setExportError(null);
+    try {
+      if (!await isAvailableAsync()) {
+        setExportError({ takeId: take.id, message: 'O compartilhamento de arquivos está indisponível neste dispositivo.' });
+        return;
+      }
+      const file = new File(Paths.cache, `sarau-tomada-${take.createdAt}-${take.id}.mid`);
+      file.create({ overwrite: true });
+      await file.write(encodeInstrumentMidi(take.notes, take.bpm ?? 120));
+      await shareAsync(file.uri, {
+        dialogTitle: 'Exportar tomada MIDI',
+        ...(Platform.OS === 'android' ? { mimeType: 'audio/midi' } : {}),
+      });
+    } catch {
+      setExportError({ takeId: take.id, message: 'Não foi possível exportar a tomada. Tente novamente.' });
+    } finally {
+      exportInProgress.current = false;
+      setExporting(false);
+    }
+  };
+
+  const exportLabel = exporting ? 'Preparando MIDI…' : 'Exportar MIDI';
+  return (
+    <View style={[styles.take, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+      <View style={styles.takeRow}>
+        <View style={styles.takeText}>
+          {showTitle ? <Text style={[styles.takeTitle, { color: theme.ink }]}>Tomada MIDI</Text> : null}
+          <Text style={{ color: theme.muted }}>{take.notes.length} {take.notes.length === 1 ? 'nota' : 'notas'} · sessão atual</Text>
+        </View>
+        <View style={styles.takeActions}>
+          <ControlButton label={playingTake ? 'Parar tomada' : 'Tocar tomada'} icon={playingTake ? 'stop' : 'play'}
+            onPress={playTake} active={playingTake} disabled={recording} />
+          <ControlButton label={exportLabel} text={exportLabel} onPress={exportMidi} disabled={exporting} />
+          {onStudio ? <ControlButton label="Abrir tomada no Estúdio" icon="studio" onPress={onStudio} /> : null}
+        </View>
+      </View>
+      {takeError ? <Text selectable accessibilityLiveRegion="polite" style={[styles.error, { color: theme.danger }]}>{takeError}</Text> : null}
+      {exportError?.takeId === take.id ? <Text accessibilityLiveRegion="polite" style={[styles.error, { color: theme.danger }]}>{exportError.message}</Text> : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  content: { gap: 10, paddingTop: 8, width: '100%', maxWidth: 1000, alignSelf: 'center' },
+  hidden: { display: 'none' },
+  actions: { flexDirection: 'row', gap: 5 },
+  stackedActions: { justifyContent: 'flex-end' },
+  landscapeBar: { minHeight: 52, borderRadius: 14, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 6, paddingVertical: 3 },
+  landscapeTabs: { flex: 1, maxWidth: 530, marginHorizontal: 'auto' },
+  state: { borderRadius: 14, padding: 14, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
+  error: { paddingHorizontal: 6, fontSize: 13 },
+  tempo: { padding: 18, gap: 8 },
+  bpm: { fontSize: 24, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  takeSheet: { padding: 12 },
+  take: { gap: 8, padding: 10, borderWidth: StyleSheet.hairlineWidth, borderRadius: 13 },
+  takeRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
+  takeText: { flexGrow: 1, flexBasis: 110, gap: 2 },
+  takeActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  takeTitle: { fontSize: 15, fontWeight: '800' },
+});

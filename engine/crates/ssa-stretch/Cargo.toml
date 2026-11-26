@@ -1,0 +1,15 @@
+[package]
+name = "ssa-stretch"
+description = "Keylock/time-stretch wrapper around Signalsmith Stretch (MIT) for the Sarau decks and sampler."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+signalsmith-stretch.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,52 @@
+# Sarau server CI (.github/workflows/server.yml; source copy in server/ci/server.yml).
+# The server has path dependencies on the suite kit (../../../packages/kit-rs) and on the engine
+# (../engine), so the job reproduces the umbrella layout: suite/ + suite/apps/sarau/.
+name: server
+
+on:
+  push:
+    paths: ["server/**", "engine/crates/ssa-analysis/**", "engine/crates/ssa-media/**", "engine/crates/ssa-dsp/**", ".github/workflows/server.yml"]
+  pull_request:
+    paths: ["server/**", "engine/crates/ssa-analysis/**", "engine/crates/ssa-media/**", "engine/crates/ssa-dsp/**", ".github/workflows/server.yml"]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout suite umbrella (packages/kit-rs)
+        uses: actions/checkout@v4
+        with:
+          repository: BarretoDiego/suite
+          path: suite
+      - name: Checkout sarau
+        uses: actions/checkout@v4
+        with:
+          path: suite/apps/sarau
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: suite/apps/sarau/server
+      - name: fmt
+        working-directory: suite/apps/sarau/server
+        run: cargo fmt --check
+      - name: clippy (analysis)
+        working-directory: suite/apps/sarau/server
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: clippy (no analysis)
+        working-directory: suite/apps/sarau/server
+        run: cargo clippy --all-targets --locked --no-default-features -- -D warnings
+      - name: test (analysis)
+        working-directory: suite/apps/sarau/server
+        run: cargo test --locked
+      - name: test (no analysis)
+        working-directory: suite/apps/sarau/server
+        run: cargo test --locked --no-default-features
+      - name: release build
+        working-directory: suite/apps/sarau/server
+        run: cargo build --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sarau-server-linux-x86_64
+          path: suite/apps/sarau/server/target/release/sarau-server

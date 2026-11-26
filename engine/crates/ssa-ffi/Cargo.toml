@@ -1,0 +1,41 @@
+[package]
+name = "ssa-ffi"
+description = "Stable C ABI of the Sarau audio engine (iOS/Android Expo module, other hosts). No audio logic."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+# staticlib → iOS xcframework; cdylib → Android jniLibs (libssa_ffi.so); rlib → Rust tests.
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+default = ["analysis"]
+# BPM/beatgrid, key and 3-band peaks after each deck load (ssa-analysis).
+analysis = ["dep:ssa-analysis"]
+# JNI entry points for the Android Kotlin module (`expo.modules.sarauengine.NativeBridge`).
+jni = ["dep:jni", "dep:ndk-context"]
+
+[dependencies]
+ssa-core.workspace = true
+ssa-dsp.workspace = true
+ssa-io.workspace = true
+ssa-media.workspace = true
+ssa-pattern = { path = "../ssa-pattern" }
+ssa-analysis = { workspace = true, optional = true }
+cpal.workspace = true
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.154"
+jni = { version = "0.21.1", optional = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+ndk-context = { version = "0.1.1", optional = true }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

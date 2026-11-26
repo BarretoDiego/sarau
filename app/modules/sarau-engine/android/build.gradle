@@ -1,0 +1,27 @@
+// Local Expo module wrapping the Rust audio engine (engine/crates/ssa-ffi).
+// src/main/jniLibs/<abi>/libssa_ffi.so is built by engine/scripts/build-android.sh (not committed).
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'org.selfstream.sarau'
+version = '0.1.0'
+
+android {
+  namespace "expo.modules.sarauengine"
+  defaultConfig {
+    versionCode 1
+    versionName "0.1.0"
+  }
+}
+
+// Fail early with a clear message instead of an UnsatisfiedLinkError at runtime.
+tasks.matching { it.name == 'preBuild' }.configureEach {
+  doFirst {
+    def libs = fileTree("src/main/jniLibs") { include "**/libssa_ffi.so" }
+    if (libs.isEmpty()) {
+      throw new GradleException("libssa_ffi.so missing: run apps/sarau/engine/scripts/build-android.sh")
+    }
+  }
+}

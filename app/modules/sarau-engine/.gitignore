@@ -1,0 +1,8 @@
+# app/.gitignore ignores the prebuild folders ios/ and android/; this module's are sources.
+!ios/
+!android/
+
+# Built by engine/scripts/build-ios.sh and build-android.sh (see README.md); never committed.
+ios/SarauEngine.xcframework/
+android/src/main/jniLibs/
+android/build/

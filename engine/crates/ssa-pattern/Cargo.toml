@@ -1,0 +1,20 @@
+[package]
+name = "ssa-pattern"
+description = "Cycle-based pattern engine of Sarau's live-coding mode: rational time, pattern AST (JSON), mini-notation parser, queries, printer and frame scheduler."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest = "1"
+
+[lints]
+workspace = true

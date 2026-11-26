@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  launchd agent (macOS). Edit the paths below, then:
+    cp deploy/org.selfstream.sarau.server.plist ~/Library/LaunchAgents/
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/org.selfstream.sarau.server.plist
+  Stop: launchctl bootout gui/$(id -u)/org.selfstream.sarau.server
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>org.selfstream.sarau.server</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/sarau-server</string>
+    <string>all</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>SUITE_DATA_ROOT</key>
+    <string>/Users/Shared/suite-data</string>
+    <key>SARAU_BIND</key>
+    <string>127.0.0.1</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/tmp/sarau-server.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/sarau-server.log</string>
+</dict>
+</plist>

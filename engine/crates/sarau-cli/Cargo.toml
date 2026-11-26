@@ -1,0 +1,24 @@
+[package]
+name = "sarau-cli"
+description = "Command-line tool to analyse, render and play through the Sarau engine (bench and dev aid)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "sarau"
+path = "src/main.rs"
+
+[dependencies]
+ssa-dsp.workspace = true
+ssa-core.workspace = true
+ssa-analysis.workspace = true
+ssa-media.workspace = true
+ssa-io.workspace = true
+anyhow.workspace = true
+
+[lints]
+workspace = true

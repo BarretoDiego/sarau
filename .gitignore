@@ -1,0 +1,34 @@
+# Build outputs
+target/
+**/build/
+dist/
+*.apk
+*.aab
+*.ipa
+*.tsbuildinfo
+
+# Native engine artifacts (rebuilt by engine/scripts/build-*.sh)
+*.so
+*.xcframework/
+
+# Dependencies and tool caches
+node_modules/
+.expo/
+.gradle/
+.idea/
+.DS_Store
+
+# Secrets and local config (never commit)
+.env
+.env.*
+!.env.example
+
+# Runtime data and logs
+server/data/
+*.sqlite
+*.sqlite-*
+*.log
+
+# Large media (fixtures are whitelisted)
+*.wav
+!engine/testdata/*.wav

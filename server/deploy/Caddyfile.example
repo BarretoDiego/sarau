@@ -1,0 +1,26 @@
+# Sarau (Acervo) — Modo Full Self-Hosted (Headscale + Caddy).
+# O servidor escuta só em 127.0.0.1; o Caddy termina TLS (Let's Encrypt / DNS-01) no nó.
+# Troque `sarau.example.org` pelo seu domínio. O cliente Tailscale oficial com
+# `--login-server https://headscale.example.org` resolve o nome via MagicDNS do Headscale.
+
+sarau.example.org:8560 {
+	encode zstd gzip
+	# Uploads de packs grandes: alinhe com SARAU_MAX_UPLOAD_MB.
+	request_body {
+		max_size 1GB
+	}
+	reverse_proxy 127.0.0.1:4560 {
+		# Passa o IP real (o servidor usa o último salto de X-Forwarded-For e trata
+		# requisições encaminhadas como remotas: rotas admin exigem token de dono).
+		header_up X-Forwarded-For {remote_host}
+	}
+}
+
+# Worker e admin: restrinja às suas máquinas pela ACL do Headscale (HuJSON grants).
+sarau.example.org:8561 {
+	reverse_proxy 127.0.0.1:4561
+}
+
+sarau.example.org:8562 {
+	reverse_proxy 127.0.0.1:4562
+}

@@ -1,0 +1,51 @@
+{
+  "expo": {
+    "name": "Sarau",
+    "slug": "sarau",
+    "scheme": "sarau",
+    "version": "0.1.0",
+    "icon": "./assets/brand/launcher.png",
+    "orientation": "default",
+    "userInterfaceStyle": "automatic",
+    "backgroundColor": "#121322",
+    "ios": {
+      "bundleIdentifier": "org.selfstream.sarau",
+      "supportsTablet": true,
+      "requireFullScreen": false,
+      "infoPlist": {
+        "NSCameraUsageDescription": "O Sarau usa a câmera só para ler o QR de pareamento do servidor.",
+        "UIBackgroundModes": [
+          "audio"
+        ],
+        "NSMicrophoneUsageDescription": "O Sarau usa o microfone para gravar e samplear; o áudio fica no aparelho e no seu homelab."
+      }
+    },
+    "android": {
+      "package": "org.selfstream.sarau",
+      "adaptiveIcon": {
+        "backgroundColor": "#151121",
+        "backgroundImage": "./assets/brand/launcher-background.png",
+        "foregroundImage": "./assets/brand/launcher-foreground.png",
+        "monochromeImage": "./assets/brand/launcher-monochrome.png"
+      },
+      "permissions": [
+        "android.permission.CAMERA"
+      ]
+    },
+    "plugins": [
+      "expo-secure-store",
+      "expo-image",
+      "expo-status-bar",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "O Sarau usa a câmera só para ler o QR de pareamento do servidor.",
+          "microphonePermission": "O Sarau usa o microfone para gravar e samplear; o áudio fica no aparelho e no seu homelab.",
+          "recordAudioAndroid": false
+        }
+      ],
+      "expo-font",
+      "expo-sharing"
+    ]
+  }
+}

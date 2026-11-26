@@ -1,0 +1,1862 @@
+[
+  {
+    "code": "s(\"bd sd hh sd\")",
+    "doc": {
+      "root": {
+        "children": [
+          {
+            "span": {
+              "end": 2,
+              "start": 0
+            },
+            "type": "atom",
+            "value": "bd"
+          },
+          {
+            "span": {
+              "end": 5,
+              "start": 3
+            },
+            "type": "atom",
+            "value": "sd"
+          },
+          {
+            "span": {
+              "end": 8,
+              "start": 6
+            },
+            "type": "atom",
+            "value": "hh"
+          },
+          {
+            "span": {
+              "end": 11,
+              "start": 9
+            },
+            "type": "atom",
+            "value": "sd"
+          }
+        ],
+        "type": "seq"
+      },
+      "schema": 1
+    },
+    "printMini": "bd sd hh sd",
+    "src": "bd sd hh sd"
+  },
+  {
+    "code": "s(\"bd\")",
+    "doc": {
+      "root": {
+        "span": {
+          "end": 2,
+          "start": 0
+        },
+        "type": "atom",
+        "value": "bd"
+      },
+      "schema": 1
+    },
+    "printMini": "bd",
+    "src": "bd"
+  },
+  {
+    "code": "s(\"~\")",
+    "doc": {
+      "root": {
+        "type": "silence"
+      },
+      "schema": 1
+    },
+    "printMini": "~",
+    "src": ""
+  },
+  {
+    "code": "s(\"~\")",
+    "doc": {
+      "root": {
+        "type": "silence"
+      },
+      "schema": 1
+    },
+    "printMini": "~",
+    "src": "[]"
+  },
+  {
+    "code": "s(\"~\")",
+    "doc": {
+      "root": {
+        "type": "silence"
+      },
+      "schema": 1
+    },
+    "printMini": "~",
+    "src": "~"
+  },
+  {
+    "code": "s(\"bd ~ sd ~\")",
+    "doc": {
+      "root": {
+        "children": [
+          {
+            "span": {
+              "end": 2,
+              "start": 0
+            },
+            "type": "atom",
+            "value": "bd"
+          },
+          {
+            "type": "silence"
+          },
+          {
+            "span": {
+              "end": 7,
+              "start": 5
+            },
+            "type": "atom",
+            "value": "sd"
+          },
+          {
+            "type": "silence"
+          }
+        ],
+        "type": "seq"
+      },
+      "schema": 1
+    },
+    "printMini": "bd ~ sd ~",
+    "src": "bd ~ sd ~"
+  },
+  {
+    "code": "s(\"bd [~ sd]\")",
+    "doc": {
+      "root": {
+        "children": [
+          {
+            "span": {
+              "end": 2,
+              "start": 0
+            },
+            "type": "atom",
+            "value": "bd"
+          },
+          {
+            "children": [
+              {
+                "type": "silence"
+              },
+              {
+                "span": {
+                  "end": 8,
+                  "start": 6
+                },
+                "type": "atom",
+                "value": "sd"
+              }
+            ],
+            "type": "seq"
+          }
+        ],
+        "type": "seq"
+      },
+      "schema": 1
+    },
+    "printMini": "bd [~ sd]",
+    "src": "bd [~ sd]"
+  },
+  {
+    "code": "s(\"bd*2 [~ sd] hh*4\")",
+    "doc": {
+      "root": {
+        "children": [
+          {
+            "child": {
+              "span": {
+                "end": 2,
+                "start": 0
+              },
+              "type": "atom",
+              "value": "bd"
+            },
+            "factor": 2.0,
+            "type": "fast"
+          },
+          {
+            "children": [
+              {
+                "type": "silence"
+              },
+              {
+                "span": {
+                  "end": 10,
+                  "start": 8
+                },
+                "type": "atom",
+                "value": "sd"
+              }
+            ],
+            "type": "seq"
+          },
+          {
+            "child": {
+              "span": {
+                "end": 14,
+                "start": 12
+              },
+              "type": "atom",
+              "value": "hh"
+            },
+            "factor": 4.0,
+            "type": "fast"
+          }
+        ],
+        "type": "seq"
+      },
+      "schema": 1
+    },
+    "printMini": "bd*2 [~ sd] hh*4",
+    "src": "bd*2 [~ sd] hh*4"
+  },
+  {
+    "code": "s(\"<a b c>\")",
+    "doc": {
+      "root": {
+        "children": [
+          {
+            "span": {
+              "end": 2,
+              "start": 1
+            },
+            "type": "atom",
+            "value": "a"
+          },
+          {
+            "span": {
+              "end": 4,
+              "start": 3
+            },
+            "type": "atom",
+            "value": "b"
+          },
+          {
+            "span": {
+              "end": 6,
+              "start": 5
+            },
+            "type": "atom",
+            "value": "c"
+          }
+        ],
+        "type": "slowcat"
+      },
+      "schema": 1
+    },
+    "printMini": "<a b c>",
+    "src": "<a b c>"
+  },
+  {
+    "code": "s(\"<a b>, hh*2\")",
+    "doc": {
+      "root": {
+        "children": [
+          {
+            "children": [
+              {
+                "span": {
+                  "end": 2,
+                  "start": 1
+                },
+                "type": "atom",
+                "value": "a"
+              },
+              {
+                "span": {
+                  "end": 4,
+                  "start": 3
+                },
+                "type": "atom",
+                "value": "b"
+              }
+            ],
+            "type": "slowcat"
+          },
+          {
+            "child": {
+              "span": {
+                "end": 9,
+                "start": 7
+              },
+              "type": "atom",
+              "value": "hh"
+            },
+            "factor": 2.0,
+            "type": "fast"
+          }
+        ],
+        "type": "stack"
+      },
+      "schema": 1
+    },
+    "printMini": "<a b>, hh*2",
+    "src": "<a b>, hh*2"
+  },
+  {
+    "code": "s(\"bd, hh*2\")",
+    "doc": {
+      "root": {
+        "children": [
+          {
+            "span": {
+              "end": 3,
+              "start": 1
+            },
+            "type": "atom",
+            "value": "bd"
+          },
+          {
+            "child": {
+              "span": {
+                "end": 7,
+                "start": 5
+              },
+              "type": "atom",
+              "value": "hh"
+            },
+            "factor": 2.0,
+            "type": "fast"
+          }
+        ],
+        "type": "stack"
+      },
+      "schema": 1
+    },
+    "printMini": "bd, hh*2",
+    "src": "[bd, hh*2]"
+  },
+  {
+    "code": "s(\"bd, hh\")",
+    "doc": {
+      "root": {
+        "children": [
+          {
+            "span": {
+              "end": 2,
+              "start": 0
+            },
+            "type": "atom",
+            "value": "bd"
+          },
+          {
+            "span": {
+              "end": 6,
+              "start": 4
+            },
+            "type": "atom",
+            "value": "hh"
+          }
+        ],
+        "type": "stack"
+      },
+      "schema": 1
+    },
+    "printMini": "bd, hh",
+    "src": "bd, hh"
+  },
+  {
+    "code": "s(\"bd*<2 3>\")",
+    "doc": {
+      "root": {
+        "child": {
+          "span": {
+            "end": 2,
+            "start": 0
+          },
+          "type": "atom",
+          "value": "bd"
+        },
+        "factor": {
+          "children": [
+            {
+              "span": {
+                "end": 5,
+                "start": 4
+              },
+              "type": "atom",
+              "value": 2.0
+            },
+            {
+              "span": {
+                "end": 7,
+                "start": 6
+              },
+              "type": "atom",
+              "value": 3.0
+            }
+          ],
+          "type": "slowcat"
+        },
+        "type": "fast"
+      },
+      "schema": 1
+    },
+    "printMini": "bd*<2 3>",
+    "src": "bd*<2 3>"
+  },
+  {
+    "code": "s(\"bd*[2 3]\")",
+    "doc": {
+      "root": {
+        "child": {
+          "span": {
+            "end": 2,
+            "start": 0
+          },
+          "type": "atom",
+          "value": "bd"
+        },
+        "factor": {
+          "children": [
+            {
+              "span": {
+                "end": 5,
+                "start": 4
+              },
+              "type": "atom",
+              "value": 2.0
+            },
+            {
+              "span": {
+                "end": 7,
+                "start": 6
+              },
+              "type": "atom",
+              "value": 3.0
+            }
+          ],
+          "type": "seq"
+        },
+        "type": "fast"
+      },
+      "schema": 1
+    },
+    "printMini": "bd*[2 3]",
+    "src": "bd*[2 3]"
+  },
+  {
+    "code": "s(\"bd/2\")",
+    "doc": {
+      "root": {
+        "child": {
+          "span": {
+            "end": 2,
+            "start": 0
+          },
+          "type": "atom",
+          "value": "bd"
+        },
+        "factor": 2.0,
+        "type": "slow"
+      },
+      "schema": 1
+    },
+    "printMini": "bd/2",
+    "src": "bd/2"
+  },
+  {
+    "code": "s(\"bd/1.5 sd\")",
+    "doc": {
+      "root": {
+        "children": [
+          {
+            "child": {
+              "span": {
+                "end": 2,
+                "start": 0
+              },
+              "type": "atom",
+              "value": "bd"
+            },
+            "factor": 1.5,
+            "type": "slow"
+          },
+          {
+            "span": {
+              "end": 9,
+              "start": 7
+            },
+            "type": "atom",
+            "value": "sd"
+          }
+        ],
+        "type": "seq"
+      },
+      "schema": 1
+    },
+    "printMini": "bd/1.5 sd",
+    "src": "bd/1.5 sd"
+  },
+  {
+    "code": "s(\"bd bd bd sd\")",
+    "doc": {
+      "root": {
+        "children": [
+          {
+            "span": {
+              "end": 2,
+              "start": 0
+            },
+            "type": "atom",
+            "value": "bd"
+          },
+          {
+            "span": {
+              "end": 2,
+              "start": 0
+            },
+            "type": "atom",
+            "value": "bd"
+          },
+          {
+            "span": {
+              "end": 2,
+              "start": 0
+            },
+            "type": "atom",
+            "value": "bd"
+          },
+          {
+            "span": {
+              "end": 7,
+              "start": 5
+            },
+            "type": "atom",
+            "value": "sd"
+          }
+        ],
+        "type": "seq"
+      },
+      "schema": 1
+    },
+    "printMini": "bd bd bd sd",
+    "src": "bd!3 sd"
+  },
+  {
+    "code": "s(\"bd bd sd\")",
+    "doc": {
+      "root": {
+        "children": [
+          {
+            "span": {
+              "end": 2,
+              "start": 0
+            },
+            "type": "atom",
+            "value": "bd"
+          },
+          {
+            "span": {
+              "end": 2,
+              "start": 0
+            },
+            "type": "atom",
+            "value": "bd"
+          },
+          {
+            "span": {
+              "end": 7,
+              "start": 5
+            },
+            "type": "atom",
+            "value": "sd"
+          }
+        ],
+        "type": "seq"
+      },
+      "schema": 1
+    },
+    "printMini": "bd bd sd",
+    "src": "bd ! sd"
+  },
+  {
+    "code": "s(\"bd bd sd\")",
+    "doc": {
+      "root": {
+        "children": [
+          {
+            "span": {
+              "end": 2,
+              "start": 0
+            },
+            "type": "atom",
+            "value": "bd"
+          },
+          {
+            "span": {
+              "end": 2,
+              "start": 0
+            },
+            "type": "atom",
+            "value": "bd"
+          },
+          {
+            "span": {
+              "end": 6,
+              "start": 4
+            },
+            "type": "atom",
+            "value": "sd"
+          }
+        ],
+        "type": "seq"
+      },
+      "schema": 1
+    },
+    "printMini": "bd bd sd",
+    "src": "bd! sd"
+  },
+  {
+    "code": "s(\"bd bd\")",
+    "doc": {
+      "root": {
+        "children": [
+          {
+            "span": {
+              "end": 2,
+              "start": 0
+            },
+            "type": "atom",
+            "value": "bd"
+          },
+          {
+            "span": {
+              "end": 2,
+              "start": 0
+            },
+            "type": "atom",
+            "value": "bd"
+          }
+        ],
+        "type": "seq"
+      },
+      "schema": 1
+    },
+    "printMini": "bd bd",
+    "src": "bd!"
+  },
+  {
+    "code": "s(\"bd@3 sd\")",
+    "doc": {
+      "root": {
+        "children": [
+          {
+            "span": {
+              "end": 2,
+              "start": 0
+            },
+            "type": "atom",
+            "value": "bd"
+          },
+          {
+            "span": {
+              "end": 7,
+              "start": 5
+            },
+            "type": "atom",
+            "value": "sd"
+          }
+        ],
+        "type": "seq",
+        "weights": [
+          3.0,
+          1.0
+        ]
+      },
+      "schema": 1
+    },
+    "printMini": "bd@3 sd",
+    "src": "bd@3 sd"
+  },
+  {
+    "code": "s(\"bd@3 sd\")",
+    "doc": {
+      "root": {
+        "children": [
+          {
+            "span": {
+              "end": 2,
+              "start": 0
+            },
+            "type": "atom",
+            "value": "bd"
+          },
+          {
+            "span": {
+              "end": 9,
+              "start": 7
+            },
+            "type": "atom",
+            "value": "sd"
+          }
+        ],
+        "type": "seq",
+        "weights": [
+          3.0,
+          1.0
+        ]
+      },
+      "schema": 1
+    },
+    "printMini": "bd@3 sd",
+    "src": "bd _ _ sd"
+  },
+  {
+    "code": "s(\"bd@0.5 sd@1.5\")",
+    "doc": {
+      "root": {
+        "children": [
+          {
+            "span": {
+              "end": 2,
+              "start": 0
+            },
+            "type": "atom",
+            "value": "bd"
+          },
+          {
+            "span": {
+              "end": 9,
+              "start": 7
+            },
+            "type": "atom",
+            "value": "sd"
+          }
+        ],
+        "type": "seq",
+        "weights": [
+          0.5,
+          1.5
+        ]
+      },
+      "schema": 1
+    },
+    "printMini": "bd@0.5 sd@1.5",
+    "src": "bd@0.5 sd@1.5"
+  },
+  {
+    "code": "s(\"bd? sd?0.3\")",
+    "doc": {
+      "root": {
+        "children": [
+          {
+            "amount": 0.5,
+            "child": {
+              "span": {
+                "end": 2,
+                "start": 0
+              },
+              "type": "atom",
+              "value": "bd"
+            },
+            "seed": 0,
+            "type": "degradeBy"
+          },
+          {
+            "amount": 0.3,
+            "child": {
+              "span": {
+                "end": 6,
+                "start": 4
+              },
+              "type": "atom",
+              "value": "sd"
+            },
+            "seed": 1,
+            "type": "degradeBy"
+          }
+        ],
+        "type": "seq"
+      },
+      "schema": 1
+    },
+    "printMini": "bd? sd?0.3",
+    "src": "bd? sd?0.3"
+  },
+  {
+    "code": "s(\"bd*2?\")",
+    "doc": {
+      "root": {
+        "amount": 0.5,
+        "child": {
+          "child": {
+            "span": {
+              "end": 2,
+              "start": 0
+            },
+            "type": "atom",
+            "value": "bd"
+          },
+          "factor": 2.0,
+          "type": "fast"
+        },
+        "seed": 0,
+        "type": "degradeBy"
+      },
+      "schema": 1
+    },
+    "printMini": "bd*2?",
+    "src": "bd*2?"
+  },
+  {
+    "code": "s(\"bd(3,8)\")",
+    "doc": {
+      "root": {
+        "child": {
+          "span": {
+            "end": 2,
+            "start": 0
+          },
+          "type": "atom",
+          "value": "bd"
+        },
+        "pulses": 3.0,
+        "rotation": 0.0,
+        "steps": 8.0,
+        "type": "euclid"
+      },
+      "schema": 1
+    },
+    "printMini": "bd(3,8)",
+    "src": "bd(3,8)"
+  },
+  {
+    "code": "s(\"bd(3,8,2)\")",
+    "doc": {
+      "root": {
+        "child": {
+          "span": {
+            "end": 2,
+            "start": 0
+          },
+          "type": "atom",
+          "value": "bd"
+        },
+        "pulses": 3.0,
+        "rotation": 2.0,
+        "steps": 8.0,
+        "type": "euclid"
+      },
+      "schema": 1
+    },
+    "printMini": "bd(3,8,2)",
+    "src": "bd(3,8,2)"
+  },
+  {
+    "code": "s(\"bd(<3 5>,8)\")",
+    "doc": {
+      "root": {
+        "child": {
+          "span": {
+            "end": 2,
+            "start": 0
+          },
+          "type": "atom",
+          "value": "bd"
+        },
+        "pulses": {
+          "children": [
+            {
+              "span": {
+                "end": 5,
+                "start": 4
+              },
+              "type": "atom",
+              "value": 3.0
+            },
+            {
+              "span": {
+                "end": 7,
+                "start": 6
+              },
+              "type": "atom",
+              "value": 5.0
+            }
+          ],
+          "type": "slowcat"
+        },
+        "rotation": 0.0,
+        "steps": 8.0,
+        "type": "euclid"
+      },
+      "schema": 1
+    },
+    "printMini": "bd(<3 5>,8)",
+    "src": "bd(<3 5>,8)"
+  },
+  {
+    "code": "s(\"bd(3,8,<0 2>)\")",
+    "doc": {
+      "root": {
+        "child": {
+          "span": {
+            "end": 2,
+            "start": 0
+          },
+          "type": "atom",
+          "value": "bd"
+        },
+        "pulses": 3.0,
+        "rotation": {
+          "children": [
+            {
+              "span": {
+                "end": 9,
+                "start": 8
+              },
+              "type": "atom",
+              "value": 0.0
+            },
+            {
+              "span": {
+                "end": 11,
+                "start": 10
+              },
+              "type": "atom",
+              "value": 2.0
+            }
+          ],
+          "type": "slowcat"
+        },
+        "steps": 8.0,
+        "type": "euclid"
+      },
+      "schema": 1
+    },
+    "printMini": "bd(3,8,<0 2>)",
+    "src": "bd(3,8,<0 2>)"
+  },
+  {
+    "code": "s(\"[bd sd](3,8)\")",
+    "doc": {
+      "root": {
+        "child": {
+          "children": [
+            {
+              "span": {
+                "end": 3,
+                "start": 1
+              },
+              "type": "atom",
+              "value": "bd"
+            },
+            {
+              "span": {
+                "end": 6,
+                "start": 4
+              },
+              "type": "atom",
+              "value": "sd"
+            }
+          ],
+          "type": "seq"
+        },
+        "pulses": 3.0,
+        "rotation": 0.0,
+        "steps": 8.0,
+        "type": "euclid"
+      },
+      "schema": 1
+    },
+    "printMini": "[bd sd](3,8)",
+    "src": "[bd sd](3,8)"
+  },
+  {
+    "code": "s(\"bd:3 sd:1\")",
+    "doc": {
+      "root": {
+        "children": [
+          {
+            "span": {
+              "end": 4,
+              "start": 0
+            },
+            "type": "atom",
+            "value": "bd:3"
+          },
+          {
+            "span": {
+              "end": 9,
+              "start": 5
+            },
+            "type": "atom",
+            "value": "sd:1"
+          }
+        ],
+        "type": "seq"
+      },
+      "schema": 1
+    },
+    "printMini": "bd:3 sd:1",
+    "src": "bd:3 sd:1"
+  },
+  {
+    "code": "s(\"0 -2 1.5\")",
+    "doc": {
+      "root": {
+        "children": [
+          {
+            "span": {
+              "end": 1,
+              "start": 0
+            },
+            "type": "atom",
+            "value": 0.0
+          },
+          {
+            "span": {
+              "end": 4,
+              "start": 2
+            },
+            "type": "atom",
+            "value": -2.0
+          },
+          {
+            "span": {
+              "end": 8,
+              "start": 5
+            },
+            "type": "atom",
+            "value": 1.5
+          }
+        ],
+        "type": "seq"
+      },
+      "schema": 1
+    },
+    "printMini": "0 -2 1.5",
+    "src": "0 -2 1.5"
+  },
+  {
+    "code": "s(\"c3 e3 g3\")",
+    "doc": {
+      "root": {
+        "children": [
+          {
+            "span": {
+              "end": 2,
+              "start": 0
+            },
+            "type": "atom",
+            "value": "c3"
+          },
+          {
+            "span": {
+              "end": 5,
+              "start": 3
+            },
+            "type": "atom",
+            "value": "e3"
+          },
+          {
+            "span": {
+              "end": 8,
+              "start": 6
+            },
+            "type": "atom",
+            "value": "g3"
+          }
+        ],
+        "type": "seq"
+      },
+      "schema": 1
+    },
+    "printMini": "c3 e3 g3",
+    "src": "c3 e3 g3"
+  },
+  {
+    "code": "s(\"c#4 eb2 f#3\")",
+    "doc": {
+      "root": {
+        "children": [
+          {
+            "span": {
+              "end": 3,
+              "start": 0
+            },
+            "type": "atom",
+            "value": "c#4"
+          },
+          {
+            "span": {
+              "end": 7,
+              "start": 4
+            },
+            "type": "atom",
+            "value": "eb2"
+          },
+          {
+            "span": {
+              "end": 11,
+              "start": 8
+            },
+            "type": "atom",
+            "value": "f#3"
+          }
+        ],
+        "type": "seq"
+      },
+      "schema": 1
+    },
+    "printMini": "c#4 eb2 f#3",
+    "src": "c#4 eb2 f#3"
+  },
+  {
+    "code": "s(\"bd [hh hh]\")",
+    "doc": {
+      "root": {
+        "children": [
+          {
+            "span": {
+              "end": 2,
+              "start": 0
+            },
+            "type": "atom",
+            "value": "bd"
+          },
+          {
+            "children": [
+              {
+                "span": {
+                  "end": 7,
+                  "start": 5
+                },
+                "type": "atom",
+                "value": "hh"
+              },
+              {
+                "span": {
+                  "end": 10,
+                  "start": 8
+                },
+                "type": "atom",
+                "value": "hh"
+              }
+            ],
+            "type": "seq"
+          }
+        ],
+        "type": "seq"
+      },
+      "schema": 1
+    },
+    "printMini": "bd [hh hh]",
+    "src": "bd . hh hh"
+  },
+  {
+    "code": "s(\"bd [hh hh] [sd sd sd]\")",
+    "doc": {
+      "root": {
+        "children": [
+          {
+            "span": {
+              "end": 2,
+              "start": 0
+            },
+            "type": "atom",
+            "value": "bd"
+          },
+          {
+            "children": [
+              {
+                "span": {
+                  "end": 7,
+                  "start": 5
+                },
+                "type": "atom",
+                "value": "hh"
+              },
+              {
+                "span": {
+                  "end": 10,
+                  "start": 8
+                },
+                "type": "atom",
+                "value": "hh"
+              }
+            ],
+            "type": "seq"
+          },
+          {
+            "children": [
+              {
+                "span": {
+                  "end": 15,
+                  "start": 13
+                },
+                "type": "atom",
+                "value": "sd"
+              },
+              {
+                "span": {
+                  "end": 18,
+                  "start": 16
+                },
+                "type": "atom",
+                "value": "sd"
+              },
+              {
+                "span": {
+                  "end": 21,
+                  "start": 19
+                },
+                "type": "atom",
+                "value": "sd"
+              }
+            ],
+            "type": "seq"
+          }
+        ],
+        "type": "seq"
+      },
+      "schema": 1
+    },
+    "printMini": "bd [hh hh] [sd sd sd]",
+    "src": "bd . hh hh . sd sd sd"
+  },
+  {
+    "code": "s(\"<bd [sd sd]>\")",
+    "doc": {
+      "root": {
+        "children": [
+          {
+            "span": {
+              "end": 3,
+              "start": 1
+            },
+            "type": "atom",
+            "value": "bd"
+          },
+          {
+            "children": [
+              {
+                "span": {
+                  "end": 8,
+                  "start": 6
+                },
+                "type": "atom",
+                "value": "sd"
+              },
+              {
+                "span": {
+                  "end": 11,
+                  "start": 9
+                },
+                "type": "atom",
+                "value": "sd"
+              }
+            ],
+            "type": "seq"
+          }
+        ],
+        "type": "slowcat"
+      },
+      "schema": 1
+    },
+    "printMini": "<bd [sd sd]>",
+    "src": "<bd . sd sd>"
+  },
+  {
+    "code": "s(\"-0.25 0.5\")",
+    "doc": {
+      "root": {
+        "children": [
+          {
+            "span": {
+              "end": 5,
+              "start": 0
+            },
+            "type": "atom",
+            "value": -0.25
+          },
+          {
+            "span": {
+              "end": 8,
+              "start": 6
+            },
+            "type": "atom",
+            "value": 0.5
+          }
+        ],
+        "type": "seq"
+      },
+      "schema": 1
+    },
+    "printMini": "-0.25 0.5",
+    "src": "-0.25 .5"
+  },
+  {
+    "code": "s(\"1000 2\")",
+    "doc": {
+      "root": {
+        "children": [
+          {
+            "span": {
+              "end": 3,
+              "start": 0
+            },
+            "type": "atom",
+            "value": 1000.0
+          },
+          {
+            "span": {
+              "end": 5,
+              "start": 4
+            },
+            "type": "atom",
+            "value": 2.0
+          }
+        ],
+        "type": "seq"
+      },
+      "schema": 1
+    },
+    "printMini": "1000 2",
+    "src": "1e3 2"
+  },
+  {
+    "code": "s(\"bd? sd? hh?\")",
+    "doc": {
+      "root": {
+        "children": [
+          {
+            "amount": 0.5,
+            "child": {
+              "span": {
+                "end": 2,
+                "start": 0
+              },
+              "type": "atom",
+              "value": "bd"
+            },
+            "seed": 0,
+            "type": "degradeBy"
+          },
+          {
+            "amount": 0.5,
+            "child": {
+              "span": {
+                "end": 6,
+                "start": 4
+              },
+              "type": "atom",
+              "value": "sd"
+            },
+            "seed": 1,
+            "type": "degradeBy"
+          },
+          {
+            "amount": 0.5,
+            "child": {
+              "span": {
+                "end": 10,
+                "start": 8
+              },
+              "type": "atom",
+              "value": "hh"
+            },
+            "seed": 2,
+            "type": "degradeBy"
+          }
+        ],
+        "type": "seq"
+      },
+      "schema": 1
+    },
+    "printMini": "bd? sd? hh?",
+    "src": "bd? sd? hh?"
+  },
+  {
+    "code": "s(\"[bd sd]*2?0.25\")",
+    "doc": {
+      "root": {
+        "amount": 0.25,
+        "child": {
+          "child": {
+            "children": [
+              {
+                "span": {
+                  "end": 3,
+                  "start": 1
+                },
+                "type": "atom",
+                "value": "bd"
+              },
+              {
+                "span": {
+                  "end": 6,
+                  "start": 4
+                },
+                "type": "atom",
+                "value": "sd"
+              }
+            ],
+            "type": "seq"
+          },
+          "factor": 2.0,
+          "type": "fast"
+        },
+        "seed": 0,
+        "type": "degradeBy"
+      },
+      "schema": 1
+    },
+    "printMini": "[bd sd]*2?0.25",
+    "src": "[bd sd]*2?0.25"
+  },
+  {
+    "code": "s(\"<[bd bd] sd>/2\")",
+    "doc": {
+      "root": {
+        "child": {
+          "children": [
+            {
+              "children": [
+                {
+                  "span": {
+                    "end": 4,
+                    "start": 2
+                  },
+                  "type": "atom",
+                  "value": "bd"
+                },
+                {
+                  "span": {
+                    "end": 7,
+                    "start": 5
+                  },
+                  "type": "atom",
+                  "value": "bd"
+                }
+              ],
+              "type": "seq"
+            },
+            {
+              "span": {
+                "end": 11,
+                "start": 9
+              },
+              "type": "atom",
+              "value": "sd"
+            }
+          ],
+          "type": "slowcat"
+        },
+        "factor": 2.0,
+        "type": "slow"
+      },
+      "schema": 1
+    },
+    "printMini": "<[bd bd] sd>/2",
+    "src": "<[bd bd] sd>/2"
+  },
+  {
+    "code": "s(\"bd sd:2\")",
+    "doc": {
+      "root": {
+        "children": [
+          {
+            "span": {
+              "end": 2,
+              "start": 0
+            },
+            "type": "atom",
+            "value": "bd"
+          },
+          {
+            "span": {
+              "end": 8,
+              "start": 4
+            },
+            "type": "atom",
+            "value": "sd:2"
+          }
+        ],
+        "type": "seq"
+      },
+      "schema": 1
+    },
+    "printMini": "bd sd:2",
+    "src": "bd  sd:2"
+  },
+  {
+    "code": "s(\"bd sd\")",
+    "doc": {
+      "root": {
+        "children": [
+          {
+            "span": {
+              "end": 2,
+              "start": 0
+            },
+            "type": "atom",
+            "value": "bd"
+          },
+          {
+            "span": {
+              "end": 7,
+              "start": 5
+            },
+            "type": "atom",
+            "value": "sd"
+          }
+        ],
+        "type": "seq"
+      },
+      "schema": 1
+    },
+    "printMini": "bd sd",
+    "src": "bd\n  sd"
+  },
+  {
+    "code": "s(\"bd, hh hh, <cp ~>\")",
+    "doc": {
+      "root": {
+        "children": [
+          {
+            "span": {
+              "end": 3,
+              "start": 1
+            },
+            "type": "atom",
+            "value": "bd"
+          },
+          {
+            "children": [
+              {
+                "span": {
+                  "end": 8,
+                  "start": 6
+                },
+                "type": "atom",
+                "value": "hh"
+              },
+              {
+                "span": {
+                  "end": 11,
+                  "start": 9
+                },
+                "type": "atom",
+                "value": "hh"
+              }
+            ],
+            "type": "seq"
+          },
+          {
+            "children": [
+              {
+                "span": {
+                  "end": 17,
+                  "start": 15
+                },
+                "type": "atom",
+                "value": "cp"
+              },
+              {
+                "type": "silence"
+              }
+            ],
+            "type": "slowcat"
+          }
+        ],
+        "type": "stack"
+      },
+      "schema": 1
+    },
+    "printMini": "bd, hh hh, <cp ~>",
+    "src": "[bd, [hh hh], <cp ~>]"
+  },
+  {
+    "code": "s(\"<a@3 b>\")",
+    "doc": {
+      "root": {
+        "children": [
+          {
+            "span": {
+              "end": 2,
+              "start": 1
+            },
+            "type": "atom",
+            "value": "a"
+          },
+          {
+            "span": {
+              "end": 6,
+              "start": 5
+            },
+            "type": "atom",
+            "value": "b"
+          }
+        ],
+        "type": "slowcat",
+        "weights": [
+          3.0,
+          1.0
+        ]
+      },
+      "schema": 1
+    },
+    "printMini": "<a@3 b>",
+    "src": "<a@3 b>"
+  },
+  {
+    "code": "s(\"a b, c d e, f\")",
+    "doc": {
+      "root": {
+        "children": [
+          {
+            "children": [
+              {
+                "span": {
+                  "end": 1,
+                  "start": 0
+                },
+                "type": "atom",
+                "value": "a"
+              },
+              {
+                "span": {
+                  "end": 3,
+                  "start": 2
+                },
+                "type": "atom",
+                "value": "b"
+              }
+            ],
+            "type": "seq"
+          },
+          {
+            "children": [
+              {
+                "span": {
+                  "end": 6,
+                  "start": 5
+                },
+                "type": "atom",
+                "value": "c"
+              },
+              {
+                "span": {
+                  "end": 8,
+                  "start": 7
+                },
+                "type": "atom",
+                "value": "d"
+              },
+              {
+                "span": {
+                  "end": 10,
+                  "start": 9
+                },
+                "type": "atom",
+                "value": "e"
+              }
+            ],
+            "type": "seq"
+          },
+          {
+            "span": {
+              "end": 13,
+              "start": 12
+            },
+            "type": "atom",
+            "value": "f"
+          }
+        ],
+        "type": "stack"
+      },
+      "schema": 1
+    },
+    "printMini": "a b, c d e, f",
+    "src": "a b, c d e, f"
+  },
+  {
+    "error": {
+      "col": 4,
+      "line": 1,
+      "message": "unclosed '['",
+      "span": {
+        "end": 4,
+        "start": 3
+      }
+    },
+    "src": "bd [sd"
+  },
+  {
+    "error": {
+      "col": 6,
+      "line": 1,
+      "message": "unexpected ']'",
+      "span": {
+        "end": 6,
+        "start": 5
+      }
+    },
+    "src": "bd sd]"
+  },
+  {
+    "error": {
+      "col": 6,
+      "line": 2,
+      "message": "unexpected '>'",
+      "span": {
+        "end": 9,
+        "start": 8
+      }
+    },
+    "src": "bd\n  sd >"
+  },
+  {
+    "error": {
+      "col": 4,
+      "line": 1,
+      "message": "expected a number",
+      "span": {
+        "end": 4,
+        "start": 3
+      }
+    },
+    "src": "bd@x"
+  },
+  {
+    "error": {
+      "col": 3,
+      "line": 1,
+      "message": "euclid expects (pulses, steps) or (pulses, steps, rotation)",
+      "span": {
+        "end": 5,
+        "start": 2
+      }
+    },
+    "src": "bd(3)"
+  },
+  {
+    "error": {
+      "col": 4,
+      "line": 1,
+      "message": "unclosed '<'",
+      "span": {
+        "end": 4,
+        "start": 3
+      }
+    },
+    "src": "bd <a b"
+  },
+  {
+    "error": {
+      "col": 1,
+      "line": 1,
+      "message": "'!' needs a step before it",
+      "span": {
+        "end": 1,
+        "start": 0
+      }
+    },
+    "src": "! bd"
+  },
+  {
+    "error": {
+      "col": 4,
+      "line": 1,
+      "message": "unexpected '$'",
+      "span": {
+        "end": 4,
+        "start": 3
+      }
+    },
+    "src": "bd $"
+  },
+  {
+    "error": {
+      "col": 1,
+      "line": 1,
+      "message": "invalid number",
+      "span": {
+        "end": 3,
+        "start": 0
+      }
+    },
+    "src": "1x2"
+  },
+  {
+    "error": {
+      "col": 1,
+      "line": 1,
+      "message": "'_' needs a step before it",
+      "span": {
+        "end": 1,
+        "start": 0
+      }
+    },
+    "src": "_ bd"
+  },
+  {
+    "error": {
+      "col": 4,
+      "line": 1,
+      "message": "'!' expects a whole number >= 1",
+      "span": {
+        "end": 4,
+        "start": 3
+      }
+    },
+    "src": "bd!0"
+  },
+  {
+    "error": {
+      "col": 4,
+      "line": 1,
+      "message": "'@' expects a non-negative weight",
+      "span": {
+        "end": 5,
+        "start": 3
+      }
+    },
+    "src": "bd@-1"
+  },
+  {
+    "error": {
+      "col": 3,
+      "line": 1,
+      "message": "euclid expects (pulses, steps) or (pulses, steps, rotation)",
+      "span": {
+        "end": 11,
+        "start": 2
+      }
+    },
+    "src": "bd(1,2,3,4)"
+  },
+  {
+    "error": {
+      "col": 1,
+      "line": 1,
+      "message": "unexpected 'é'",
+      "span": {
+        "end": 2,
+        "start": 0
+      }
+    },
+    "src": "é bd"
+  },
+  {
+    "error": {
+      "col": 4,
+      "line": 1,
+      "message": "unexpected 'é'",
+      "span": {
+        "end": 5,
+        "start": 3
+      }
+    },
+    "src": "bd é"
+  }
+]

@@ -1,0 +1,22 @@
+[package]
+name = "ssa-analysis"
+description = "Audio analysis for Sarau and the Acervo worker: BPM/beatgrid, key, onsets/slices, multiband waveform peaks, loudness."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+# Derives `Serialize`/`Deserialize` on every public result type (used by the Acervo worker).
+serde = ["dep:serde"]
+
+[dependencies]
+ssa-dsp.workspace = true
+rustfft.workspace = true
+serde = { version = "1.0.228", default-features = false, features = ["std", "derive"], optional = true }
+
+[lints]
+workspace = true
