@@ -116,6 +116,8 @@ Tudo exige `Authorization: Bearer` salvo manifesto, `/healthz` e as rotas públi
 | `GET /v1/items/:id/preview` | MVP: transmite o original com `Range` (`X-Sarau-Preview: original`) |
 | `GET /v1/items/:id/peaks` | Picos de 3 bandas + beatgrid do `ssa-analysis` (JSON) |
 | `POST /v1/items/:id/reanalyze` | Reenfileira análise (dono) → `202 {jobId}` |
+| `GET /v1/instruments` | Instrumentos SFZ com zonas tocáveis: família, `zoneCount`, `totalBytes`, `keyRange`, `velocityLayers`, licença (`docs/instrument-zones.md` §1) |
+| `GET /v1/items/:id/instrument` | Zonas resolvidas do SFZ (samples do mesmo pack) + `warnings`; 404 se não é instrumento, 422 se não gera zona. Teste local: `cargo run --example sfz_probe -- arquivo.sfz` |
 | `GET /v1/tags?prefix=` | Tags com contagem |
 | `GET /v1/changes?since=&limit=` | Feed incremental de itens (`items`, `removed`, `cursor`, `hasMore`) |
 | `GET /v1/blobs/:sha256` | Conteúdo imutável; `ETag` = sha256, `If-None-Match` → 304, `Range` → 206/416, streaming |

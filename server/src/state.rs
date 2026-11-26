@@ -9,6 +9,7 @@ use tokio::sync::Notify;
 use crate::blobs::BlobStore;
 use crate::config::Config;
 use crate::db::Db;
+use crate::instruments::InstrumentCache;
 
 /// State shared by every listener of one process.
 pub struct AppState {
@@ -22,6 +23,8 @@ pub struct AppState {
     pub pairing: Arc<PairingServer>,
     /// Wakes the analysis pool when a job is queued in this process.
     pub jobs_notify: Arc<Notify>,
+    /// Resolved SFZ instruments, keyed by item, SFZ hash and pack fingerprint.
+    pub instruments: InstrumentCache,
 }
 
 /// Shared handle.
@@ -48,6 +51,7 @@ impl AppState {
             blobs,
             pairing: Arc::new(pairing),
             jobs_notify: Arc::new(Notify::new()),
+            instruments: InstrumentCache::default(),
         }))
     }
 

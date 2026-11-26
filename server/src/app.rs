@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use crate::auth::Device;
 use crate::error::{json_response, ApiResult};
 use crate::manifest;
-use crate::routes::{admin, catalog, imports, me, user_area, vitrola};
+use crate::routes::{admin, catalog, imports, instruments, me, user_area, vitrola};
 use crate::state::SharedState;
 
 const JSON_DOC_LIMIT: usize = 32 * 1024 * 1024;
@@ -73,6 +73,11 @@ pub fn hub_router(state: &SharedState, qr_urls: Vec<String>) -> Result<Router, S
         .route("/v1/items/{id}/preview", get(catalog::item_preview))
         .route("/v1/items/{id}/peaks", get(catalog::item_peaks))
         .route("/v1/items/{id}/reanalyze", post(catalog::reanalyze))
+        .route(
+            "/v1/items/{id}/instrument",
+            get(instruments::item_instrument),
+        )
+        .route("/v1/instruments", get(instruments::list_instruments))
         .route("/v1/tags", get(catalog::tags))
         .route("/v1/changes", get(catalog::changes))
         .route(

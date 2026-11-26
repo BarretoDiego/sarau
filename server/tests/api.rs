@@ -102,6 +102,11 @@ impl Harness {
 
     /// Full Pairing v2 flow: admin secret → claim → code check → approve → poll → ack.
     async fn pair(&self, device: &str) -> (String, String) {
+        self.pair_with(device, "{}").await
+    }
+
+    /// Pairing with an explicit approval body (e.g. `{"role":"friend"}`).
+    async fn pair_with(&self, device: &str, approval: &'static str) -> (String, String) {
         let secret = self
             .send(
                 Request::post("/v1/admin/pair/secret")
@@ -145,7 +150,7 @@ impl Harness {
             .send(
                 Request::post(format!("/v1/admin/pair/approve/{request_id}"))
                     .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from("{}"))
+                    .body(Body::from(approval))
                     .unwrap(),
             )
             .await;
@@ -792,4 +797,369 @@ async fn demo_mode_seed_should_create_rights_free_kit() {
         .json();
     assert_eq!(packs["packs"][0]["name"], "Sarau Demo Kit");
     assert_eq!(packs["packs"][0]["license"]["id"], "cc0");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Instruments (docs/instrument-zones.md §1)
+
+fn tone(freq: f32, secs: f32) -> Vec<u8> {
+    let n = (SAMPLE_RATE as f32 * secs) as usize;
+    let samples: Vec<f32> = (0..n)
+        .map(|i| {
+            let t = i as f32 / SAMPLE_RATE as f32;
+            0.5 * (std::f32::consts::TAU * freq * t).sin() * (1.0 - t / secs)
+        })
+        .collect();
+    wav_mono_16(&samples, SAMPLE_RATE)
+}
+
+fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut buf = std::io::Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut buf);
+        let opts = zip::write::SimpleFileOptions::default();
+        for (name, bytes) in files {
+            zw.start_file(*name, opts).unwrap();
+            zw.write_all(bytes).unwrap();
+        }
+        zw.finish().unwrap();
+    }
+    buf.into_inner()
+}
+
+const PIANO_SFZ: &str = "// Test piano\n\
+<control>\ndefault_path=samples\\\n\
+#define $SOFT 64\n\
+<global> ampeg_release=0.4\n\
+<group> lovel=1 hivel=$SOFT volume=-3\n\
+<region> sample=C4 soft.WAV lokey=c4 hikey=d4 pitch_keycenter=c4\n\
+<region> sample=D4.wav key=e4 tune=-10 transpose=1\n\
+<group> lovel=65 hivel=127\n\
+<region> sample=C4 soft.WAV key=60\n\
+<region> sample=../../../etc/passwd key=70\n";
+
+async fn import_zip(
+    h: &Harness,
+    token: &str,
+    files: &[(&str, &[u8])],
+    fields: &[(&str, &str)],
+) -> Value {
+    let zip = zip_of(files);
+    let r = h.upload(token, &[("pack.zip", &zip)], fields).await;
+    assert_eq!(
+        r.status,
+        StatusCode::ACCEPTED,
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    let report = r.json();
+    h.wait_import(token, report["importId"].as_str().unwrap())
+        .await;
+    report
+}
+
+fn item_id_for(report: &Value, path: &str) -> String {
+    report["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["path"] == path)
+        .unwrap_or_else(|| panic!("{path} not in {report}"))["itemId"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn instruments_should_resolve_sfz_zones_from_an_imported_pack() {
+    let h = harness().await;
+    let (token, _) = h.pair("Mac").await;
+    let c4 = tone(261.63, 0.4);
+    let d4 = tone(293.66, 0.3);
+    let report = import_zip(
+        &h,
+        &token,
+        &[
+            ("Piano Teste/Piano Teste.sfz", PIANO_SFZ.as_bytes()),
+            ("Piano Teste/Samples/C4 soft.wav", &c4),
+            ("Piano Teste/Samples/D4.wav", &d4),
+        ],
+        &[
+            ("pack", "Piano Teste"),
+            ("license", "cc0"),
+            ("tags", "teclas"),
+        ],
+    )
+    .await;
+    let inst_id = item_id_for(&report, "Piano Teste/Piano Teste.sfz");
+    let c4_id = item_id_for(&report, "Piano Teste/Samples/C4 soft.wav");
+
+    let list = h
+        .call(Method::GET, "/v1/instruments", Some(&token), None)
+        .await;
+    assert_eq!(list.status, StatusCode::OK);
+    let list = list.json();
+    let all = list["instruments"].as_array().unwrap();
+    assert_eq!(all.len(), 1, "{list}");
+    let i = &all[0];
+    assert_eq!(i["itemId"], inst_id.as_str());
+    assert_eq!(i["name"], "Piano Teste");
+    assert_eq!(i["packName"], "Piano Teste");
+    assert_eq!(i["packId"], report["packId"]);
+    assert_eq!(i["family"], "keys");
+    assert_eq!(i["zoneCount"], 3);
+    assert_eq!(i["keyRange"], json!([60, 64]));
+    assert_eq!(i["velocityLayers"], 2);
+    assert_eq!(i["totalBytes"], (c4.len() + d4.len()) as u64);
+    assert_eq!(i["license"], "CC0-1.0");
+    assert!(i["attribution"].is_null());
+
+    let r = h
+        .call(
+            Method::GET,
+            &format!("/v1/items/{inst_id}/instrument"),
+            Some(&token),
+            None,
+        )
+        .await;
+    assert_eq!(
+        r.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    let body = r.json();
+    assert_eq!(body["itemId"], inst_id.as_str());
+    assert_eq!(body["family"], "keys");
+    assert_eq!(body["packId"], report["packId"]);
+    let zones = body["zones"].as_array().unwrap();
+    assert_eq!(zones.len(), 3, "{body}");
+    assert_eq!(
+        zones[0],
+        json!({
+            "itemId": c4_id, "sha256": sha_hex(&c4), "bytes": c4.len(), "container": "wav",
+            "lokey": 60, "hikey": 62, "rootKey": 60, "lovel": 1, "hivel": 64,
+            "tuneCents": 0, "gainDb": -3.0, "seqPosition": 1, "seqLength": 1
+        })
+    );
+    assert_eq!(zones[1]["sha256"], sha_hex(&d4).as_str());
+    assert_eq!(
+        (
+            zones[1]["lokey"].as_u64(),
+            zones[1]["rootKey"].as_u64(),
+            zones[1]["tuneCents"].as_i64()
+        ),
+        (Some(64), Some(64), Some(90))
+    );
+    assert_eq!(
+        (zones[2]["lovel"].as_u64(), zones[2]["gainDb"].as_f64()),
+        (Some(65), Some(0.0))
+    );
+    let warnings: Vec<&str> = body["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        warnings.contains(&"opcode ignorado: ampeg_release"),
+        "{warnings:?}"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.starts_with("caminho fora do pack ignorado: samples/../../../etc/passwd")),
+        "{warnings:?}"
+    );
+
+    // Each zone blob downloads with the bearer token.
+    let blob = h
+        .call(
+            Method::GET,
+            &format!("/v1/blobs/{}", sha_hex(&c4)),
+            Some(&token),
+            None,
+        )
+        .await;
+    assert_eq!(blob.status, StatusCode::OK);
+    assert_eq!(blob.body, c4);
+
+    // Cached result is identical.
+    let again = h
+        .call(
+            Method::GET,
+            &format!("/v1/items/{inst_id}/instrument"),
+            Some(&token),
+            None,
+        )
+        .await;
+    assert_eq!(again.json(), body);
+
+    // Non-instruments and unknown ids are 404.
+    for id in [c4_id.as_str(), "itm_missing"] {
+        let r = h
+            .call(
+                Method::GET,
+                &format!("/v1/items/{id}/instrument"),
+                Some(&token),
+                None,
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{id}");
+    }
+
+    // Auth like every /v1 route.
+    for uri in [
+        "/v1/instruments".to_string(),
+        format!("/v1/items/{inst_id}/instrument"),
+    ] {
+        let r = h.call(Method::GET, &uri, None, None).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{uri}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sfz_without_resolvable_regions_should_be_422_until_its_samples_arrive() {
+    let h = harness().await;
+    let (token, _) = h.pair("Mac").await;
+    let sfz = "<region> key=36 sample=kick.wav\n<region> key=38 sample=../../etc/passwd";
+    let report = import_zip(
+        &h,
+        &token,
+        &[("Kit/kit.sfz", sfz.as_bytes())],
+        &[("pack", "Bateria Teste"), ("license", "cc0")],
+    )
+    .await;
+    let inst_id = item_id_for(&report, "Kit/kit.sfz");
+    let r = h
+        .call(
+            Method::GET,
+            &format!("/v1/items/{inst_id}/instrument"),
+            Some(&token),
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let err = r.json();
+    assert_eq!(err["error"], "no_zones");
+    let warnings = err["warnings"].to_string();
+    assert!(
+        warnings.contains("sample ausente no pack: Kit/kick.wav"),
+        "{err}"
+    );
+    assert!(
+        warnings.contains("caminho fora do pack ignorado: ../../etc/passwd"),
+        "{err}"
+    );
+    let list = h
+        .call(Method::GET, "/v1/instruments", Some(&token), None)
+        .await
+        .json();
+    assert!(list["instruments"].as_array().unwrap().is_empty());
+
+    // Adding the sample to the same pack changes the pack fingerprint: the cache refreshes.
+    let kick = wav_mono_16(&kick(), SAMPLE_RATE);
+    import_zip(
+        &h,
+        &token,
+        &[("Kit/kick.wav", &kick)],
+        &[("packId", report["packId"].as_str().unwrap())],
+    )
+    .await;
+    let r = h
+        .call(
+            Method::GET,
+            &format!("/v1/items/{inst_id}/instrument"),
+            Some(&token),
+            None,
+        )
+        .await;
+    assert_eq!(
+        r.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    let body = r.json();
+    assert_eq!(body["family"], "drums");
+    assert_eq!(body["zones"].as_array().unwrap().len(), 1);
+    assert_eq!(body["zones"][0]["lokey"], 36);
+    let list = h
+        .call(Method::GET, "/v1/instruments", Some(&token), None)
+        .await
+        .json();
+    assert_eq!(list["instruments"][0]["zoneCount"], 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn friends_should_only_see_instruments_of_shareable_packs() {
+    let h = harness().await;
+    let (owner, _) = h.pair("Mac").await;
+    let (friend, _) = h.pair_with("Amigo", r#"{"role":"friend"}"#).await;
+    let me = h
+        .call(Method::GET, "/v1/me", Some(&friend), None)
+        .await
+        .json();
+    assert_eq!(me["role"], "friend", "{me}");
+    let wav = tone(440.0, 0.2);
+    let sfz = b"<region> sample=a.wav lokey=0 hikey=127 pitch_keycenter=a4";
+    let private = import_zip(
+        &h,
+        &owner,
+        &[("Priv/p.sfz", sfz), ("Priv/a.wav", &wav)],
+        &[("pack", "Sopros Privado"), ("license", "cc0")],
+    )
+    .await;
+    let shared = import_zip(
+        &h,
+        &owner,
+        &[("Pub/p.sfz", sfz), ("Pub/a.wav", &wav)],
+        &[
+            ("pack", "Harpa Compartilhada"),
+            ("license", "cc-by"),
+            ("attribution", "Autor X"),
+            ("shareWithFriends", "1"),
+        ],
+    )
+    .await;
+    let owner_list = h
+        .call(Method::GET, "/v1/instruments", Some(&owner), None)
+        .await
+        .json();
+    assert_eq!(
+        owner_list["instruments"].as_array().unwrap().len(),
+        2,
+        "{owner_list}"
+    );
+    let friend_list = h
+        .call(Method::GET, "/v1/instruments", Some(&friend), None)
+        .await
+        .json();
+    let visible = friend_list["instruments"].as_array().unwrap();
+    assert_eq!(visible.len(), 1, "{friend_list}");
+    assert_eq!(visible[0]["family"], "strings");
+    assert_eq!(visible[0]["license"], "CC-BY");
+    assert_eq!(visible[0]["attribution"], "Autor X");
+    assert_eq!(visible[0]["keyRange"], json!([0, 127]));
+    let hidden = item_id_for(&private, "Priv/p.sfz");
+    let r = h
+        .call(
+            Method::GET,
+            &format!("/v1/items/{hidden}/instrument"),
+            Some(&friend),
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    let open = item_id_for(&shared, "Pub/p.sfz");
+    let r = h
+        .call(
+            Method::GET,
+            &format!("/v1/items/{open}/instrument"),
+            Some(&friend),
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.json()["zones"][0]["rootKey"], 69);
 }
