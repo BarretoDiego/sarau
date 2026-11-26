@@ -42,6 +42,11 @@ const symbols = {
   ipad: ['ipad.landscape', 'tablet'],
   refresh: ['arrow.clockwise', 'refresh'],
   trash: ['trash', 'delete'],
+  share: ['square.and.arrow.up', 'share'],
+  /** Uma tomada gravada (Instrumentos). */
+  take: ['waveform.circle', 'audio_file'],
+  /** Abrir no Estúdio. */
+  studioOpen: ['arrow.up.forward.app', 'open_in_new'],
 } satisfies Record<string, [PlatformSymbols['ios'], PlatformSymbols['android']]>;
 
 export type SarauIconName = keyof typeof symbols;

@@ -1,11 +1,12 @@
 import { File } from 'expo-file-system';
 import { isAvailableAsync, shareAsync } from 'expo-sharing';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Alert, Platform } from 'react-native';
+import { Platform, useWindowDimensions } from 'react-native';
 import { useEngine } from '../engine';
 import type { AppEngine, RecordingResult, RecordingState } from '../engine/types';
 import { ControlButton } from './controls';
-import { formatElapsed, recordingSavedMessage, spokenElapsed } from './recording-text';
+import { alertDialog, showDialog } from './dialog';
+import { formatElapsed, recordButtonShowsLabel, recordingSavedMessage, spokenElapsed } from './recording-text';
 
 export { formatElapsed } from './recording-text';
 
@@ -44,12 +45,15 @@ export async function shareRecording(path: string): Promise<boolean> {
   return true;
 }
 
-/** Alerta com o arquivo salvo (avisa trechos perdidos e o limite do WAV) e a opção de compartilhar. */
+/** Diálogo com o arquivo salvo (avisa trechos perdidos e o limite do WAV) e a opção de compartilhar. */
 export function alertRecordingSaved(result: RecordingResult, title = 'Gravação salva', message = recordingSavedMessage(result)) {
-  Alert.alert(title, message, [
-    { text: 'OK', style: 'cancel' },
-    { text: 'Compartilhar', onPress: () => { void shareRecording(result.path).catch(() => {}); } },
-  ]);
+  void showDialog({
+    title, message,
+    actions: [
+      { label: 'Fechar', style: 'cancel' },
+      { label: 'Compartilhar', style: 'primary', onPress: () => { void shareRecording(result.path).catch(() => {}); } },
+    ],
+  });
 }
 
 let stopInFlight: Promise<RecordingResult | null> | null = null;
@@ -67,7 +71,7 @@ export function stopMasterRecording(engine: AppEngine): Promise<RecordingResult 
       alertRecordingSaved(result);
       return result;
     } catch (error) {
-      Alert.alert('Não foi possível salvar a gravação', error instanceof Error ? error.message : 'Tente novamente.');
+      void alertDialog('Não foi possível salvar a gravação', error instanceof Error ? error.message : 'Tente novamente.');
       return null;
     } finally {
       stopInFlight = null;
@@ -90,7 +94,7 @@ export function useMasterRecorder(label: string) {
   const start = useCallback(async () => {
     if (engine.getRecording()) return;
     try { await engine.startRecording(label); } catch (error) {
-      Alert.alert('Não foi possível gravar', error instanceof Error ? error.message : 'Tente novamente.');
+      void alertDialog('Não foi possível gravar', error instanceof Error ? error.message : 'Tente novamente.');
     }
   }, [engine, label]);
 
@@ -113,16 +117,21 @@ export function useMasterRecorder(label: string) {
  * Botão Gravar dos modos: grava o master do Sarau (tudo o que sai no alto-falante ou na interface)
  * em WAV 24-bit. Um toque inicia; outro para e oferece compartilhar. Enquanto grava, mostra o tempo
  * em vermelho — inclusive quando a gravação começou em outro modo (o master é um só).
+ *
+ * Apresentação igual em todos os modos (achado #13): o texto "Gravar" aparece sempre que a janela
+ * tem espaço (`recordButtonShowsLabel`) e some só em janelas estreitas ou com fonte grande.
+ * `compact` é aceito por compatibilidade e ignorado: a regra é uma só, decidida aqui.
  */
-export function RecordButton({ label, compact }: { label: string; compact?: boolean }) {
+export function RecordButton({ label }: { label: string; /** @deprecated ignorado; ver `recordButtonShowsLabel`. */ compact?: boolean }) {
   const { recording, busy, toggle } = useMasterRecorder(label);
   const elapsedMs = useRecordingClock(recording);
   const elapsed = recording ? formatElapsed(elapsedMs) : '';
+  const { width, fontScale } = useWindowDimensions();
   return (
     <ControlButton
       label={recording ? `Parar gravação, ${spokenElapsed(elapsedMs)} gravados` : 'Gravar o que está tocando'}
       icon="record"
-      text={recording ? elapsed : compact ? undefined : 'Gravar'}
+      text={recording ? elapsed : recordButtonShowsLabel(width, fontScale) ? 'Gravar' : undefined}
       active={Boolean(recording)}
       color={recording ? RECORD_RED : undefined}
       disabled={busy}

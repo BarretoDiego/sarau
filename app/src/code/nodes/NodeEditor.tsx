@@ -2,14 +2,17 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View, useColorScheme, type LayoutChangeEvent } from 'react-native';
 import Animated, { useAnimatedStyle, useDerivedValue, useSharedValue, type SharedValue } from 'react-native-reanimated';
 import { GestureDetector, usePanGesture, usePinchGesture, useSimultaneousGestures } from 'react-native-gesture-handler';
-import { Canvas, Line, Path, Rect, Skia, vec } from '@shopify/react-native-skia';
+import { Canvas, CornerPathEffect, Path, Rect, Skia, usePathValue } from '@shopify/react-native-skia';
 import { contrastRatio } from '../../vendor/vitrola/artwork-palette';
 import { hapticLight, hapticSelection } from '../../vendor/vitrola/haptics';
 import { usePalette } from '../../vendor/vitrola/primitives';
-import { allInputs, CATEGORY, connect, KIND_LABEL, NODE_HEADER as HEADER, NODE_PREVIEW as PREVIEW, NODE_W, nodeHeight, PARAMS, PORT_GAP, type Category, type Edge, type Graph, type GraphNode } from '../graph';
+import { allInputs, CATEGORY, connect, frameFor, KIND_LABEL, NODE_HEADER as HEADER, NODE_PREVIEW as PREVIEW, NODE_W, nodeHeight, PARAMS, PORT_GAP, wireRoute, type Category, type Edge, type Graph, type GraphNode } from '../graph';
 import type { Hap } from '../pattern-service';
 
-const PORT_HIT = 30;
+/** Raio de captura ao soltar um fio, em pontos da TELA (22 = alvo de 44 dp em qualquer zoom). */
+const DROP_RADIUS = 22;
+const GRID = 40;
+const MARGIN = 24;
 
 const HUES: Record<Category, number> = { source: 168, transform: 262, combine: 36, control: 210, output: 330, code: 230 };
 
@@ -55,7 +58,7 @@ type Pending = { from: string; x: number; y: number } | null;
  * fios em Skia, arrastar da porta de saída até uma entrada para ligar (ou tocar saída e depois
  * entrada), toque longo numa entrada para desligar. Cada nó mostra a prévia de 2 ciclos com playhead.
  */
-export const NodeEditor = memo(function NodeEditor({ graph, onChange, onLayoutChange, selectedId, onSelect, previews, playhead, errorNodeId, frame }: {
+export const NodeEditor = memo(function NodeEditor({ graph, onChange, onLayoutChange, selectedId, onSelect, previews, playhead, errorNodeId, frame, onViewport, onViewCenter }: {
   graph: Graph;
   onChange: (graph: Graph) => void;
   onLayoutChange: (graph: Graph) => void;
@@ -65,6 +68,10 @@ export const NodeEditor = memo(function NodeEditor({ graph, onChange, onLayoutCh
   playhead: SharedValue<number>;
   errorNodeId: string | null;
   frame: { nodeId: string | null };
+  /** Tamanho do canvas (para escolher o layout que enquadra maior). */
+  onViewport?: (size: { width: number; height: number }) => void;
+  /** Centro visível em coordenadas do grafo, para pôr nós novos onde o usuário está olhando. */
+  onViewCenter?: (center: { x: number; y: number }) => void;
 }) {
   const theme = usePalette();
   const scheme = useColorScheme() === 'light' ? 'light' : 'dark';
@@ -79,6 +86,13 @@ export const NodeEditor = memo(function NodeEditor({ graph, onChange, onLayoutCh
   const [connectionError, setConnectionError] = useState(false);
   const graphRef = useRef(graph);
   graphRef.current = graph;
+  const viewportRef = useRef(viewport);
+  viewportRef.current = viewport;
+  const reportCenter = useCallback(() => {
+    const { width, height } = viewportRef.current;
+    if (!width || !height) return;
+    onViewCenter?.({ x: (width / 2 - tx.value) / scale.value, y: (height / 2 - ty.value) / scale.value });
+  }, [onViewCenter, tx, ty, scale]);
 
   const pan = usePanGesture({
     runOnJS: true,
@@ -86,6 +100,7 @@ export const NodeEditor = memo(function NodeEditor({ graph, onChange, onLayoutCh
     maxPointers: 1,
     onBegin: () => { panStart.current = { x: tx.value, y: ty.value }; },
     onUpdate: e => { tx.value = panStart.current.x + e.translationX; ty.value = panStart.current.y + e.translationY; },
+    onDeactivate: () => reportCenter(),
   });
   const pinch = usePinchGesture({
     runOnJS: true,
@@ -97,6 +112,7 @@ export const NodeEditor = memo(function NodeEditor({ graph, onChange, onLayoutCh
       ty.value = e.focalY - ((initial.focalY - initial.y) * next) / initial.s;
       scale.value = next;
     },
+    onDeactivate: () => reportCenter(),
   });
   const canvasGesture = useSimultaneousGestures(pan, pinch);
   const contentStyle = useAnimatedStyle(() => ({ transform: [{ translateX: tx.value }, { translateY: ty.value }, { scale: scale.value }] }));
@@ -106,21 +122,33 @@ export const NodeEditor = memo(function NodeEditor({ graph, onChange, onLayoutCh
     setTapFrom(null);
     setConnectionError(false);
     if (!viewport.width || !viewport.height) return;
-    const { nodes, edges } = graphRef.current;
-    const target = nodes.find(node => node.id === frame.nodeId);
+    const current = graphRef.current;
+    const target = current.nodes.find(node => node.id === frame.nodeId);
     if (target) {
       scale.value = Math.max(0.75, Math.min(1, scale.value));
       tx.value = viewport.width / 2 - (target.x + NODE_W / 2) * scale.value;
-      ty.value = viewport.height / 2 - (target.y + nodeHeight(target, edges) / 2) * scale.value;
+      ty.value = viewport.height / 2 - (target.y + nodeHeight(target, current.edges) / 2) * scale.value;
+      reportCenter();
       return;
     }
-    const width = nodes.reduce((max, node) => Math.max(max, node.x + NODE_W + 24), 1);
-    const height = nodes.reduce((max, node) => Math.max(max, node.y + nodeHeight(node, edges) + 24), 1);
-    const fit = Math.max(0.35, Math.min(1, viewport.width / width, viewport.height / height));
-    scale.value = fit;
-    tx.value = Math.max(0, (viewport.width - width * fit) / 2);
-    ty.value = Math.max(0, (viewport.height - height * fit) / 2);
-  }, [frame, viewport, tx, ty, scale]);
+    // Enquadra o conteúdo (não a origem): ver `frameFor`.
+    const camera = frameFor(current, viewport, MARGIN);
+    scale.value = camera.scale;
+    tx.value = camera.tx;
+    ty.value = camera.ty;
+    reportCenter();
+  }, [frame, viewport, tx, ty, scale, reportCenter]);
+
+  // Grade infinita: desenhada no espaço da tela a partir da câmera, cobre sempre a janela inteira.
+  const gridPath = usePathValue(builder => {
+    'worklet';
+    const step = GRID * scale.value;
+    if (step < 8 || !viewport.width) return;
+    const ox = ((tx.value % step) + step) % step;
+    const oy = ((ty.value % step) + step) % step;
+    for (let x = ox; x <= viewport.width; x += step) { builder.moveTo(x, 0); builder.lineTo(x, viewport.height); }
+    for (let y = oy; y <= viewport.height; y += step) { builder.moveTo(0, y); builder.lineTo(viewport.width, y); }
+  });
 
   const bounds = useMemo(() => {
     let w = 800;
@@ -143,8 +171,14 @@ export const NodeEditor = memo(function NodeEditor({ graph, onChange, onLayoutCh
       const a = outputPortPos(from);
       const b = inputPortPos(to, index);
       const path = Skia.PathBuilder.Make();
-      const dx = Math.max(40, Math.abs(b.x - a.x) / 2);
-      path.moveTo(a.x, a.y).cubicTo(a.x + dx, a.y, b.x - dx, b.y, b.x, b.y);
+      const route = wireRoute(a, b, to.y, index);
+      if (route.curve) {
+        const dx = Math.max(40, Math.abs(b.x - a.x) / 2);
+        path.moveTo(a.x, a.y).cubicTo(a.x + dx, a.y, b.x - dx, b.y, b.x, b.y);
+      } else {
+        path.moveTo(a.x, a.y);
+        for (const point of route.points.slice(1)) path.lineTo(point.x, point.y);
+      }
       const pattern = !PARAMS[to.kind]?.some(p => p.key === e.port);
       return [{ key: `${e.from}-${e.to}-${e.port}`, path: path.detach(), color: categoryColors(CATEGORY[from.kind], scheme).accent, pattern }];
     });
@@ -174,16 +208,18 @@ export const NodeEditor = memo(function NodeEditor({ graph, onChange, onLayoutCh
   /** Solta o fio: procura a porta de entrada mais próxima. */
   const dropAt = useCallback((from: string, x: number, y: number) => {
     let best: { to: string; port: string; d: number } | null = null;
+    // Raio fixo na tela: com o zoom afastado a captura cresce no grafo, mas sem passar da linha vizinha.
+    const radius = Math.max(PORT_GAP / 2, DROP_RADIUS / scale.value);
     for (const node of graphRef.current.nodes) {
       allInputs(node, graphRef.current.edges).forEach((port, i) => {
         const p = inputPortPos(node, i);
         const d = Math.hypot(p.x - x, p.y - y);
-        if (d < PORT_HIT && (!best || d < best.d)) best = { to: node.id, port, d };
+        if (d < radius && (!best || d < best.d)) best = { to: node.id, port, d };
       });
     }
     const hit = best as { to: string; port: string; d: number } | null;
     if (hit) link(from, hit.to, hit.port);
-  }, [link]);
+  }, [link, scale]);
 
   const onTapPort = useCallback((node: GraphNode, port: string | null) => {
     if (port === null) {
@@ -212,14 +248,22 @@ export const NodeEditor = memo(function NodeEditor({ graph, onChange, onLayoutCh
         style={[styles.canvas, { backgroundColor: scheme === 'dark' ? '#111720' : '#F4F3F8', borderColor: theme.border }]}
         onLayout={event => {
           const { width, height } = event.nativeEvent.layout;
-          if (width > 0 && height > 0) setViewport(current => current.width === width && current.height === height ? current : { width, height });
+          if (width > 0 && height > 0) {
+            setViewport(current => current.width === width && current.height === height ? current : { width, height });
+            onViewport?.({ width, height });
+          }
         }}
       >
+        <Canvas style={StyleSheet.absoluteFill} pointerEvents="none">
+          <Path path={gridPath} style="stroke" strokeWidth={1} color={grid} />
+        </Canvas>
         <Animated.View style={[{ width: bounds.w, height: bounds.h, transformOrigin: 'top left' }, contentStyle]}>
           <Canvas style={{ position: 'absolute', width: bounds.w, height: bounds.h }} pointerEvents="none">
-            {Array.from({ length: Math.ceil(bounds.w / 40) }, (_, i) => <Line key={`v${i}`} p1={vec(i * 40, 0)} p2={vec(i * 40, bounds.h)} color={grid} strokeWidth={1} />)}
-            {Array.from({ length: Math.ceil(bounds.h / 40) }, (_, i) => <Line key={`h${i}`} p1={vec(0, i * 40)} p2={vec(bounds.w, i * 40)} color={grid} strokeWidth={1} />)}
-            {wires.map(w => <Path key={w.key} path={w.path} style="stroke" strokeWidth={w.pattern ? 3 : 2} color={w.color} opacity={w.pattern ? 0.95 : 0.7} />)}
+            {wires.map(w => (
+              <Path key={w.key} path={w.path} style="stroke" strokeWidth={w.pattern ? 3 : 2} color={w.color} opacity={w.pattern ? 0.95 : 0.7}>
+                <CornerPathEffect r={10} />
+              </Path>
+            ))}
             {pendingPath ? <Path path={pendingPath} style="stroke" strokeWidth={3} color={theme.accent} /> : null}
           </Canvas>
           {graph.nodes.map(node => (
@@ -292,7 +336,7 @@ const NodeView = memo(function NodeView({ node, edges, root, selected, error, co
         const isParam = Boolean(PARAMS[node.kind]?.some(p => p.key === port));
         return (
           <Pressable key={port} accessibilityRole="button" accessibilityLabel={`Entrada ${portLabel(port)} de ${KIND_LABEL[node.kind]}${connected(port) ? ', ligada. Toque longo para desligar' : ''}`}
-            onPress={() => onTapPort(node, port)} onLongPress={connected(port) ? () => onDisconnect(node, port) : undefined} hitSlop={3}
+            onPress={() => onTapPort(node, port)} onLongPress={connected(port) ? () => onDisconnect(node, port) : undefined} hitSlop={{ left: 12 }}
             style={[styles.inPort, { top: HEADER + PREVIEW + 4 + i * PORT_GAP }]}>
             <View style={[styles.dot, { borderColor: c.accent, backgroundColor: connected(port) ? c.accent : connecting ? theme.surface : 'transparent', borderRadius: isParam ? 3 : 7 }]} />
             <Text style={[styles.portText, { color: c.ink }]} numberOfLines={1}>{portLabel(port)}</Text>

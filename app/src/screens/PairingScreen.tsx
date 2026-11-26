@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CryptoDigestAlgorithm, digestStringAsync, getRandomBytesAsync } from 'expo-crypto';
 import { fetch } from 'expo/fetch';
@@ -10,11 +10,13 @@ import { createSubsonicClient, normalizeBaseUrl, type SubsonicAuth } from '../li
 import { useRouter } from '../nav/router';
 import { ackSuiteClaim, pair, PINNING_AVAILABLE } from '../pairing/client';
 import { formatCode } from '../pairing/code';
+import { checkServerHealth, healthLabel, SERVER_NAME, type ServerHealth } from '../pairing/health';
 import { discover, type DiscoveredService } from '../pairing/discovery';
 import { describeManualUrl, parseInvite } from '../pairing/invite';
 import { normalizeFingerprint, type RouteClassification } from '../pairing/routes';
 import { QrScanner } from '../pairing/QrScanner';
 import { usePaletteFor } from '../ui/cover';
+import { confirmDialog } from '../ui/dialog';
 import { SarauIcon } from '../ui/icons';
 import { Screen, TopBar } from '../ui/screen';
 import { hapticSuccess, hapticWarning } from '../vendor/vitrola/haptics';
@@ -88,7 +90,7 @@ export function PairingScreen() {
     if (library.demo || attempt.current) return;
     const invite = parseInvite(raw);
     if (!invite) {
-      setPhase({ kind: 'error', message: 'Convite inválido. Leia o QR mostrado no servidor (Vitrola ou Sarau) ou cole o link do convite.' });
+      setPhase({ kind: 'error', message: `Convite inválido. Leia o QR mostrado no Vitrola ou no ${SERVER_NAME}, ou cole o link do convite.` });
       return;
     }
     Keyboard.dismiss();
@@ -132,7 +134,7 @@ export function PairingScreen() {
   const busy = phase.kind === 'requesting' || phase.kind === 'waiting';
   return (
     <Screen palette={palette}>
-      <TopBar title="Conexões" subtitle="Vitrola e Acervo Sarau" />
+      <TopBar title="Conexões" subtitle={`Vitrola e ${SERVER_NAME}`} />
       <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 32, paddingLeft: insets.left + 16, paddingRight: insets.right + 16 }]}>
         {library.demo ? (
           <Panel><Text style={[styles.body, { color: theme.ink }]}>Esta demonstração usa uma biblioteca de exemplo.</Text></Panel>
@@ -140,9 +142,9 @@ export function PairingScreen() {
         <Panel>
           <Text accessibilityRole="header" style={[styles.heading, { color: theme.ink }]}>Parear com QR Code</Text>
           <Text style={[styles.body, { color: theme.muted }]}>
-            No Vitrola ou no Servidor Sarau, gere um convite de pareamento. Leia o QR aqui e confira se o código de 6 dígitos é o mesmo nas duas telas.
+            No Vitrola ou no {SERVER_NAME}, gere um convite de pareamento. Leia o QR aqui e confira se o código de 6 dígitos é o mesmo nas duas telas.
           </Text>
-          <Action label="Ler QR Code" icon="search" onPress={() => setScanning(true)} disabled={busy || library.demo} />
+          <Action label="Ler QR Code" icon="qr" onPress={() => setScanning(true)} disabled={busy || library.demo} />
           <TextInput value={link} onChangeText={value => { setLink(value); if (phase.kind === 'error') setPhase({ kind: 'idle' }); }}
             placeholder="Cole o link do convite" placeholderTextColor={theme.muted} autoCapitalize="none" autoCorrect={false}
             accessibilityLabel="Link do convite" keyboardType="url" returnKeyType="go" onSubmitEditing={() => { if (link.trim()) void start(link); }}
@@ -313,11 +315,11 @@ function Advanced({ disabled }: { disabled: boolean }) {
               setConnectionMessage(null);
             }}
             style={[styles.segmentItem, { backgroundColor: target === id ? theme.accent : theme.elevated }]}>
-            <Text style={{ color: target === id ? theme.accentInk : theme.ink, fontWeight: '800' }}>{id === 'vitrola' ? 'Vitrola' : 'Servidor Sarau'}</Text>
+            <Text style={{ color: target === id ? theme.accentInk : theme.ink, fontWeight: '800' }}>{id === 'vitrola' ? 'Vitrola' : SERVER_NAME}</Text>
           </Pressable>
         ))}
       </View>
-      {field(url, setUrl, target === 'vitrola' ? 'URL HTTPS do Vitrola/Navidrome' : 'URL HTTPS do Servidor Sarau', { keyboardType: 'url' })}
+      {field(url, setUrl, target === 'vitrola' ? 'URL HTTPS do Vitrola/Navidrome' : `URL HTTPS do ${SERVER_NAME}`, { keyboardType: 'url' })}
       {field(port, setPort, 'Porta (opcional)', { keyboardType: 'number-pad' })}
       {field(token, setToken, target === 'vitrola' ? 'Chave de API (opcional)' : 'Token do aparelho (64 hex)', { secureTextEntry: true })}
       {target === 'vitrola' && !token.trim() ? (
@@ -345,36 +347,75 @@ function Advanced({ disabled }: { disabled: boolean }) {
   );
 }
 
+/** Online/fora do ar de cada servidor pareado; repete enquanto a tela está aberta. */
+function useServerHealth(baseUrl: string | null | undefined, app: 'server' | 'vitrola', active: boolean) {
+  const [health, setHealth] = useState<ServerHealth>({ status: 'checking' });
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    if (!baseUrl || !active) return;
+    let live = true;
+    setHealth(current => (current.status === 'online' ? current : { status: 'checking' }));
+    const fetcher = (url: string, init?: { signal?: AbortSignal }) => fetch(url, { signal: init?.signal, redirect: 'error' });
+    void checkServerHealth(baseUrl, app, fetcher).then(next => { if (live) setHealth(next); });
+    const timer = setTimeout(() => setRevision(v => v + 1), 30_000);
+    return () => { live = false; clearTimeout(timer); };
+  }, [baseUrl, app, active, revision]);
+  return { health, recheck: () => { setHealth({ status: 'checking' }); setRevision(v => v + 1); } };
+}
+
 function Connections() {
   const theme = usePalette();
   const library = useLibrary();
+  const { route } = useRouter();
   const [error, setError] = useState<string | null>(null);
+  const vitrola = useServerHealth(library.vitrola?.baseUrl, 'vitrola', route === 'pairing');
+  const server = useServerHealth(library.server?.baseUrl, 'server', route === 'pairing');
   if (library.demo || (!library.vitrola && !library.server)) return null;
-  const forget = (label: string, remove: () => Promise<void>) => Alert.alert(
-    `Esquecer ${label}?`, 'Para voltar a usar esta biblioteca aqui, pareie o servidor novamente.',
-    [{ text: 'Cancelar', style: 'cancel' }, { text: 'Esquecer', style: 'destructive', onPress: () => {
-      setError(null);
-      void remove().catch(() => setError(`Não foi possível esquecer ${label}. Tente novamente.`));
-    } }],
-  );
+  const forget = async (label: string, remove: () => Promise<void>) => {
+    const confirmed = await confirmDialog({
+      title: `Esquecer ${label}?`, message: 'Para voltar a usar esta biblioteca aqui, pareie o servidor novamente.',
+      confirmLabel: 'Esquecer', destructive: true,
+    });
+    if (!confirmed) return;
+    setError(null);
+    void remove().catch(() => setError(`Não foi possível esquecer ${label}. Tente novamente.`));
+  };
   return (
     <Panel>
       <Text accessibilityRole="header" style={[styles.heading, { color: theme.ink }]}>Pareados neste aparelho</Text>
       {library.vitrola ? (
-        <View style={styles.rowBetween}>
-          <Text style={{ color: theme.ink, flex: 1 }}>Vitrola · {library.vitrola.name}</Text>
-          <Action label="Esquecer Vitrola" secondary onPress={() => forget('Vitrola', () => library.saveVitrola(null))} />
-        </View>
+        <PairedRow title="Vitrola" name={library.vitrola.name} health={vitrola.health} onRecheck={vitrola.recheck}
+          onForget={() => void forget('Vitrola', () => library.saveVitrola(null))} />
       ) : null}
       {library.server ? (
-        <View style={styles.rowBetween}>
-          <Text style={{ color: theme.ink, flex: 1 }}>Servidor Sarau · {library.server.name}</Text>
-          <Action label="Esquecer Acervo" secondary onPress={() => forget('Acervo', () => library.saveServer(null))} />
-        </View>
+        <PairedRow title={SERVER_NAME} name={library.server.name} health={server.health} onRecheck={server.recheck}
+          onForget={() => void forget(SERVER_NAME, () => library.saveServer(null))} />
       ) : null}
       <Text style={{ color: theme.muted, fontSize: 12 }}>Esquecer apaga o token só deste aparelho. Para revogar, use a lista de aparelhos no servidor.</Text>
       {error ? <Text accessibilityLiveRegion="polite" style={{ color: theme.danger }}>{error}</Text> : null}
     </Panel>
+  );
+}
+
+function PairedRow({ title, name, health, onRecheck, onForget }: {
+  title: string; name: string; health: ServerHealth; onRecheck: () => void; onForget: () => void;
+}) {
+  const theme = usePalette();
+  const color = health.status === 'online' ? (health.healthy ? theme.online : theme.danger) : health.status === 'offline' ? theme.danger : theme.muted;
+  const label = healthLabel(health);
+  return (
+    <View style={[styles.paired, { borderColor: theme.border }]}>
+      <Pressable accessibilityRole="button" accessibilityLabel={`${title}, ${name}. ${label}`} accessibilityHint="Toque para verificar de novo"
+        onPress={onRecheck} style={styles.pairedText}>
+        <Text style={{ color: theme.ink, fontWeight: '800' }} numberOfLines={1}>{title}</Text>
+        <Text style={{ color: theme.muted, fontSize: 12 }} numberOfLines={1}>{name}</Text>
+        <View style={styles.status} accessibilityLiveRegion="polite">
+          {health.status === 'checking' ? <ActivityIndicator size="small" color={theme.muted} /> : <View style={[styles.statusDot, { backgroundColor: color }]} />}
+          <Text style={{ color, fontSize: 12, fontWeight: '700' }}>{label}</Text>
+        </View>
+      </Pressable>
+      <Action label="Esquecer" secondary onPress={onForget} />
+    </View>
   );
 }
 
@@ -395,4 +436,8 @@ const styles = StyleSheet.create({
   segmentItem: { flex: 1, minHeight: 44, paddingHorizontal: 8, paddingVertical: 6, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   diag: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, padding: 10, gap: 2 },
   sep: { height: StyleSheet.hairlineWidth, marginVertical: 4 },
+  paired: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 6, borderBottomWidth: StyleSheet.hairlineWidth },
+  pairedText: { flex: 1, minWidth: 0, minHeight: 44, justifyContent: 'center', gap: 1 },
+  status: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 },
+  statusDot: { width: 8, height: 8, borderRadius: 4 },
 });

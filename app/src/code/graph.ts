@@ -105,7 +105,7 @@ function miniText(p: Pattern): string | null {
 
 // ------------------------------------------------------------------ AST → grafo
 
-export function astToGraph(root: Pattern, newId: () => string = counterIds()): Graph {
+export function astToGraph(root: Pattern, newId: () => string = counterIds(), mode: LayoutMode = 'flow'): Graph {
   const nodes: GraphNode[] = [];
   const edges: Edge[] = [];
   const used = new Set<string>();
@@ -167,7 +167,7 @@ export function astToGraph(root: Pattern, newId: () => string = counterIds()): G
   };
   const rootNode = visit(root);
   const graph = { nodes, edges, rootId: rootNode.id };
-  autoLayout(graph);
+  autoLayout(graph, mode);
   return graph;
 }
 
@@ -271,12 +271,38 @@ export function graphToAst(graph: Graph, options: { keepIds?: boolean } = {}): P
   return build(byId.get(rootId)!);
 }
 
+/**
+ * Sub-grafos que não chegam à raiz (ex.: um nó "Lento" recém-adicionado e ainda solto).
+ * Devolve a AST de cada ponta solta para o código guardá-la como comentário em vez de perdê-la.
+ */
+export function detachedPatterns(graph: Graph): Pattern[] {
+  const rootId = findRoot(graph);
+  const reached = new Set<string>();
+  const stack = rootId ? [rootId] : [];
+  while (stack.length) {
+    const id = stack.pop()!;
+    if (reached.has(id)) continue;
+    reached.add(id);
+    for (const e of graph.edges) if (e.to === id) stack.push(e.from);
+  }
+  const out: Pattern[] = [];
+  for (const node of graph.nodes) {
+    if (reached.has(node.id) || node.kind === 'arg') continue;
+    if (graph.edges.some(e => e.from === node.id)) continue;
+    try {
+      out.push(graphToAst({ ...graph, rootId: node.id }));
+    } catch { /* ciclo ou mini inválida: fica só no grafo */ }
+  }
+  return out;
+}
+
 // ------------------------------------------------------------------ layout
 
 export const NODE_W = 168;
 export const NODE_HEADER = 44;
 export const NODE_PREVIEW = 22;
-export const PORT_GAP = 38;
+/** Altura de cada linha de porta: 44 = alvo de toque mínimo com o zoom em 100 %. */
+export const PORT_GAP = 44;
 const NODE_TAIL = 10;
 
 /** Named pattern inputs plus parameters that can receive another pattern. */
@@ -291,8 +317,105 @@ export const NODE_H = 92;
 const COL = 220;
 const ROW = 120;
 
-/** Árvore da esquerda (fontes) para a direita (saída); folhas empilhadas na ordem das portas. */
-export function autoLayout(graph: Graph) {
+/**
+ * `flow`: árvore da esquerda (fontes) para a direita (saída), boa para telas largas.
+ * `outline`: um nó por faixa, filhos antes do pai e recuo pela profundidade (como o código
+ * indentado), boa para telas em retrato. `arrangeFor` escolhe a que enquadra maior.
+ */
+export type LayoutMode = 'flow' | 'outline';
+export const OUTLINE_INDENT = 40;
+const GAP = 24;
+
+export function autoLayout(graph: Graph, mode: LayoutMode = 'flow') {
+  if (mode === 'outline') outlineLayout(graph);
+  else flowLayout(graph);
+}
+
+/** Caixa que contém todos os nós (coordenadas do canvas). */
+export function graphBounds(graph: Graph) {
+  if (!graph.nodes.length) return { x: 0, y: 0, width: 0, height: 0 };
+  let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity;
+  for (const n of graph.nodes) {
+    x0 = Math.min(x0, n.x); y0 = Math.min(y0, n.y);
+    x1 = Math.max(x1, n.x + NODE_W); y1 = Math.max(y1, n.y + nodeHeight(n, graph.edges));
+  }
+  return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+}
+
+/** Escala que enquadra o grafo inteiro numa janela (com margem), sem limites. */
+function rawFit(graph: Graph, viewport: { width: number; height: number }, margin = GAP) {
+  const b = graphBounds(graph);
+  if (!b.width || !viewport.width || !viewport.height) return { both: 1, width: 1, height: 1 };
+  const width = (viewport.width - 2 * margin) / b.width;
+  const height = (viewport.height - 2 * margin) / b.height;
+  return { both: Math.min(width, height), width, height };
+}
+
+/** Escala que enquadra o grafo inteiro numa janela (com margem), limitada a [0,35; 1]. */
+export function fitScale(graph: Graph, viewport: { width: number; height: number }, margin = GAP) {
+  return Math.max(MIN_ZOOM, Math.min(1, rawFit(graph, viewport, margin).both));
+}
+
+export const MIN_ZOOM = 0.35;
+/** Abaixo disso os títulos dos nós ficam ilegíveis num celular. */
+export const READABLE_ZOOM = 0.6;
+
+/**
+ * Câmera inicial (achado #21/K3): enquadra o grafo inteiro quando isso deixa os nós legíveis;
+ * senão preenche a janela pelo eixo que cabe (largura em retrato) e começa do início do outro
+ * eixo, para o usuário arrastar. Devolve escala e deslocamento da tela.
+ */
+export function frameFor(graph: Graph, viewport: { width: number; height: number }, margin = GAP) {
+  const b = graphBounds(graph);
+  const fit = rawFit(graph, viewport, margin);
+  let scale = Math.max(MIN_ZOOM, Math.min(1, fit.both));
+  if (fit.both < READABLE_ZOOM) scale = Math.max(scale, Math.min(1, Math.max(fit.width, fit.height)));
+  const place = (size: number, start: number, room: number) =>
+    (size * scale <= room - 2 * margin ? (room - size * scale) / 2 : margin) - start * scale;
+  return { scale, tx: place(b.width, b.x, viewport.width), ty: place(b.height, b.y, viewport.height) };
+}
+
+/** Cópia organizada no modo que deixa o grafo maior na janela (retrato costuma dar `outline`). */
+export function arrangeFor(graph: Graph, viewport: { width: number; height: number }): Graph {
+  const candidates = (['flow', 'outline'] as const).map(mode => {
+    const next = { ...graph, nodes: graph.nodes.map(node => ({ ...node })) };
+    autoLayout(next, mode);
+    const fit = rawFit(next, viewport);
+    // Enquadrar tudo vale mais; empatado nisso, vale o eixo que preenche a janela.
+    return { next, score: Math.min(1, fit.both) * 4 + Math.min(1, Math.max(fit.width, fit.height)) };
+  });
+  return candidates[1].score > candidates[0].score + 0.02 ? candidates[1].next : candidates[0].next;
+}
+
+function incomingSorted(graph: Graph, id: string) {
+  return graph.edges.filter(e => e.to === id).sort((a, b) => portRank(a.port) - portRank(b.port));
+}
+
+function outlineLayout(graph: Graph) {
+  const rootId = findRoot(graph);
+  const depth = new Map<string, number>();
+  const order: string[] = [];
+  const walk = (id: string, d: number) => {
+    if (depth.has(id)) return;
+    depth.set(id, d);
+    for (const e of incomingSorted(graph, id)) walk(e.from, d + 1);
+    order.push(id);
+  };
+  if (rootId) walk(rootId, 0);
+  for (const node of graph.nodes) if (!depth.has(node.id) && !graph.edges.some(e => e.from === node.id)) walk(node.id, 0);
+  for (const node of graph.nodes) if (!depth.has(node.id)) walk(node.id, 0);
+  const maxDepth = Math.max(0, ...depth.values());
+  const byId = new Map(graph.nodes.map(n => [n.id, n]));
+  let y = GAP;
+  for (const id of order) {
+    const node = byId.get(id)!;
+    node.x = GAP + (maxDepth - depth.get(id)!) * OUTLINE_INDENT;
+    node.y = y;
+    y += nodeHeight(node, graph.edges) + GAP;
+  }
+}
+
+function flowLayout(graph: Graph) {
   const rootId = findRoot(graph);
   if (!rootId) return;
   const depth = new Map<string, number>();
@@ -300,7 +423,7 @@ export function autoLayout(graph: Graph) {
   const walk = (id: string, d: number) => {
     if ((depth.get(id) ?? -1) >= d) return;
     depth.set(id, d);
-    const incoming = graph.edges.filter(e => e.to === id).sort((a, b) => portRank(a.port) - portRank(b.port));
+    const incoming = incomingSorted(graph, id);
     if (incoming.length === 0 && !order.includes(id)) order.push(id);
     for (const e of incoming) walk(e.from, d + 1);
   };
@@ -318,8 +441,8 @@ export function autoLayout(graph: Graph) {
   };
   for (const node of graph.nodes) {
     if (!depth.has(node.id)) continue;
-    node.x = (maxDepth - depth.get(node.id)!) * COL + 24;
-    node.y = place(node.id) + 24;
+    node.x = (maxDepth - depth.get(node.id)!) * COL + GAP;
+    node.y = place(node.id) + GAP;
   }
   const columns = new Map<number, GraphNode[]>();
   for (const node of graph.nodes) {
@@ -328,21 +451,37 @@ export function autoLayout(graph: Graph) {
     column.push(node);
     columns.set(node.x, column);
   }
-  let loose = 24;
+  let loose = GAP;
   for (const column of columns.values()) {
-    let floor = 24;
+    let floor = GAP;
     for (const node of column.sort((a, b) => a.y - b.y)) {
       node.y = Math.max(node.y, floor);
-      floor = node.y + nodeHeight(node, graph.edges) + 24;
+      floor = node.y + nodeHeight(node, graph.edges) + GAP;
     }
     loose = Math.max(loose, floor);
   }
   for (const node of graph.nodes) {
     if (depth.has(node.id)) continue;
-    node.x = 24;
+    node.x = GAP;
     node.y = loose;
-    loose += nodeHeight(node, graph.edges) + 24;
+    loose += nodeHeight(node, graph.edges) + GAP;
   }
+}
+
+/**
+ * Pontos de um fio entre a saída `a` e a entrada `b` (nó de destino começa em `targetTop`).
+ * Fio para a frente (`b` à direita): curva única (`curve: true`). Fio para trás (layout
+ * `outline`, ou nó arrastado): contorna pela direita da origem, passa acima do destino e entra
+ * pela esquerda, com um pequeno desvio por porta para fios vizinhos não se sobreporem.
+ */
+export function wireRoute(a: { x: number; y: number }, b: { x: number; y: number }, targetTop: number, lane = 0):
+  { curve: true; points: [{ x: number; y: number }, { x: number; y: number }] } | { curve: false; points: { x: number; y: number }[] } {
+  if (b.x >= a.x + 32) return { curve: true, points: [a, b] };
+  const offset = (lane % 4) * 5;
+  const right = a.x + 12 + offset;
+  const left = b.x - 12 - offset;
+  const above = targetTop - 8 - (lane % 4) * 3;
+  return { curve: false, points: [a, { x: right, y: a.y }, { x: right, y: above }, { x: left, y: above }, { x: left, y: b.y }, b] };
 }
 
 function portRank(port: string): number {

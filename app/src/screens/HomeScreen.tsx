@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useEngine } from '../engine';
 import { useLibrary } from '../library/provider';
 import { useRouter } from '../nav/router';
+import { SERVER_NAME } from '../pairing/health';
 import { usePaletteFor } from '../ui/cover';
 import { SarauIcon } from '../ui/icons';
 import { useFormFactor } from '../ui/layout';
@@ -100,13 +101,13 @@ export function HomeScreen() {
         {!library.demo || engine.kind !== 'native' ? <View style={[styles.connections, { width: contentWidth, borderColor: theme.border }]}>
           {!library.demo && library.ready ? (
             <Pressable accessibilityRole="button"
-              accessibilityLabel={paired ? `Conexões, ${paired} de 2 servidores pareados` : 'Conectar Vitrola e Servidor Sarau'}
+              accessibilityLabel={paired ? `Conexões, ${paired} de 2 servidores pareados` : `Conectar Vitrola e ${SERVER_NAME}`}
               onPress={() => go('pairing')} style={({ pressed }) => [styles.connectionButton, { backgroundColor: pressed ? theme.elevated : theme.surface, borderColor: theme.border }]}>
               <SarauIcon name="server" color={paired ? theme.online : theme.accent} size={19} />
               <View style={styles.grow}>
                 <Text style={[styles.linkTitle, { color: theme.ink }]}>{paired ? 'Conexões' : 'Conectar servidores'}</Text>
                 <Text style={[styles.linkDetail, { color: theme.muted }]}>
-                  {paired ? [library.vitrola && 'Vitrola', library.server && 'Acervo'].filter(Boolean).join(' · ') : 'Vitrola e Acervo Sarau'}
+                  {paired ? [library.vitrola && 'Vitrola', library.server && SERVER_NAME].filter(Boolean).join(' · ') : `Vitrola e ${SERVER_NAME}`}
                 </Text>
               </View>
               <SarauIcon name="chevronRight" color={theme.muted} size={15} />

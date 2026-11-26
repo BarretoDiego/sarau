@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, AppState, BackHandler, Linking, StyleSheet, View, useColorScheme, useWindowDimensions } from 'react-native';
+import { AppState, BackHandler, Linking, StyleSheet, View, useColorScheme, useWindowDimensions } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { SettingsProvider } from './src/config/settings';
@@ -18,6 +18,7 @@ import { RouterProvider, useRouter, type Route } from './src/nav/router';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { PairingScreen } from './src/screens/PairingScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
+import { DialogHost, showDialog } from './src/ui/dialog';
 import { RecordingFrame } from './src/ui/recording-indicator';
 import { usePalette } from './src/vendor/vitrola/primitives';
 import { ThemeProvider } from './src/vendor/vitrola/theme';
@@ -103,18 +104,18 @@ function DeepLinks() {
         if (isCurrent()) go(target);
       };
       if (result.kind === 'connect-vitrola') {
-        Alert.alert('Conecte o Vitrola', 'Pareie o Vitrola no Sarau e abra o link novamente para usar a faixa.', [
-          { text: 'Agora não', style: 'cancel' },
-          { text: 'Abrir Conexões', onPress: () => open('pairing') },
-        ]);
+        void showDialog({ title: 'Conecte o Vitrola', message: 'Pareie o Vitrola no Sarau e abra o link novamente para usar a faixa.', actions: [
+          { label: 'Agora não', style: 'cancel' },
+          { label: 'Abrir Conexões', style: 'primary', onPress: () => open('pairing') },
+        ] });
       } else if (result.kind === 'track-unavailable') {
         const mode = result.screen === 'dj' ? 'DJ' : 'Pads';
-        Alert.alert('Faixa indisponível', 'Não foi possível abrir essa faixa do Vitrola. Escolha outra na biblioteca.', [
-          { text: 'Fechar', style: 'cancel' },
+        void showDialog({ title: 'Faixa indisponível', message: 'Não foi possível abrir essa faixa do Vitrola. Escolha outra na biblioteca.', actions: [
+          { label: 'Fechar', style: 'cancel' },
           ...(routeRevision.current.route === result.screen ? [] : [
-            { text: `Abrir ${mode}`, onPress: () => open(result.screen) },
+            { label: `Abrir ${mode}`, style: 'primary' as const, onPress: () => open(result.screen) },
           ]),
-        ]);
+        ] });
       } else {
         send(result);
       }
@@ -177,6 +178,7 @@ export default function App() {
                   <PlaybackBoundary />
                   <DeepLinks />
                   <Navigator />
+                  <DialogHost />
                 </InstrumentSessionProvider>
               </RouterProvider>
             </LibraryProvider>

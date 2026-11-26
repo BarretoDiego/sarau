@@ -1,5 +1,5 @@
 /** Textos da gravação do master (sem React Native, para os testes). */
-import type { RecordingEnded, RecordingResult } from '../engine/types.ts';
+import type { PreviewOptions, RecordingEnded, RecordingResult, TrackSource } from '../engine/types.ts';
 
 /** `mm:ss` (ou `h:mm:ss`) do tempo gravado. */
 export function formatElapsed(ms: number): string {
@@ -83,4 +83,27 @@ export function recordingEndedMessage(ended: RecordingEnded): { title: string; m
   }
   if (ended.reason === 'limit') return { title: 'Gravação encerrada', message: saved, path: ended.result.path };
   return { title: 'Gravação encerrada', message: `O motor de áudio encerrou a gravação (${mode}). ${saved}`, path: ended.result.path };
+}
+
+/**
+ * Origem e janela para ouvir uma gravação dentro do app (Ajustes → Gravações) pela voz de prévia
+ * do motor: caminho absoluto (sem `file://`) e duração inteira, não os 12 s padrão da prévia.
+ */
+export function recordingPreview(uri: string, mode: string, durationMs: number | null): { source: TrackSource; options: PreviewOptions } {
+  const durationSecs = durationMs !== null && Number.isFinite(durationMs) ? durationMs / 1000 : undefined;
+  return {
+    source: { kind: 'file', path: recordingPathKey(uri), meta: { title: `Gravação ${mode}`, durationSecs } },
+    options: { startSecs: 0, maxSecs: durationSecs !== undefined ? Math.ceil(durationSecs) + 1 : 3600 },
+  };
+}
+
+/** Largura (dp, já dividida pela escala da fonte) a partir da qual o botão Gravar mostra o texto. */
+export const RECORD_LABEL_MIN_WIDTH = 380;
+
+/**
+ * Regra única do botão Gravar em todos os modos (achado #13): texto "Gravar" quando a janela tem
+ * espaço; só o ícone em janelas estreitas ou com fonte muito grande.
+ */
+export function recordButtonShowsLabel(windowWidth: number, fontScale = 1): boolean {
+  return windowWidth / Math.max(1, fontScale) >= RECORD_LABEL_MIN_WIDTH;
 }

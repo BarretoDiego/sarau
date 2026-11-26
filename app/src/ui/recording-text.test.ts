@@ -36,3 +36,23 @@ test('recordings list: old and new names, and the file being recorded', () => {
   assert.ok(!isRecordingFile('file:///var/a.wav', '/var/b.wav'));
   assert.ok(!isRecordingFile('file:///var/a.wav', null));
 });
+
+test('recordings play inside the app from their absolute path, for the whole file (#22)', async () => {
+  const { recordingPreview } = await import('./recording-text.ts');
+  const { previewKey } = await import('../engine/types.ts');
+  const preview = recordingPreview('file:///data/user/0/app/files/recordings/sarau-dj-20261126-143005.wav', 'DJ', 65_400);
+  assert.deepEqual(preview.source, { kind: 'file', path: '/data/user/0/app/files/recordings/sarau-dj-20261126-143005.wav', meta: { title: 'Gravação DJ', durationSecs: 65.4 } });
+  assert.deepEqual(preview.options, { startSecs: 0, maxSecs: 67 });
+  assert.equal(previewKey(preview.source), '/data/user/0/app/files/recordings/sarau-dj-20261126-143005.wav');
+  assert.equal(recordingPreview('/x/a%20b.wav', 'Pads', null).options.maxSecs, 3600);
+  assert.equal(recordingPreview('/x/a%20b.wav', 'Pads', null).source.kind === 'file' && recordingPreview('/x/a%20b.wav', 'Pads', null).source.path, '/x/a b.wav');
+});
+
+test('one rule for the Gravar label in every mode (#13)', async () => {
+  const { recordButtonShowsLabel } = await import('./recording-text.ts');
+  assert.equal(recordButtonShowsLabel(411), true, 'phone portrait');
+  assert.equal(recordButtonShowsLabel(914), true, 'phone landscape');
+  assert.equal(recordButtonShowsLabel(360), false, 'narrow phone');
+  assert.equal(recordButtonShowsLabel(411, 1.35), false, 'large font');
+  assert.equal(recordButtonShowsLabel(600, 1.35), true, 'tablet with large font');
+});

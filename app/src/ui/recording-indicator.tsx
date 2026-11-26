@@ -9,13 +9,14 @@
  * segundo plano, limite do WAV, falha), assim que o app volta para a frente.
  */
 import { useEffect, useMemo, useRef, type ReactNode } from 'react';
-import { Alert, Animated, AppState, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
 import { SafeAreaInsetsContext, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useEngine } from '../engine';
 import type { RecordingEnded } from '../engine/types';
 import type { Route } from '../nav/router';
 import { usePalette } from '../vendor/vitrola/primitives';
+import { alertDialog } from './dialog';
 import { SarauIcon } from './icons';
 import { alertRecordingSaved, RECORD_RED, stopMasterRecording, useMasterRecording, useRecordingClock } from './record-button';
 import { formatElapsed, recordingEndedMessage, recordingModeLabel, spokenElapsed } from './recording-text';
@@ -90,7 +91,7 @@ function RecordingNotices() {
       if (AppState.currentState !== 'active') return;
       for (const ended of queue.splice(0)) {
         const { title, message } = recordingEndedMessage(ended);
-        if (ended.reason === 'failed') Alert.alert(title, message);
+        if (ended.reason === 'failed') void alertDialog(title, message);
         else alertRecordingSaved(ended.result, title, message);
       }
     };

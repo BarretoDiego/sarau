@@ -12,7 +12,9 @@ export function SettingToggle({ label, value, onChange }: {
       onPress={() => onChange(!value)} style={({ pressed }) => [styles.row, pressed && { backgroundColor: theme.elevated }]}>
       <Text style={[styles.label, { color: theme.ink }]}>{label}</Text>
       <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-        <Switch value={value} trackColor={{ true: theme.accent, false: theme.border }} />
+        {/* Cores do tema nos dois estados: sem o verde-azulado padrão do Material no polegar. */}
+        <Switch value={value} trackColor={{ true: theme.accent, false: theme.border }} ios_backgroundColor={theme.border}
+          thumbColor={value ? theme.accentInk === '#FFFFFF' ? '#FFFFFF' : theme.accentSoft : theme.surface} />
       </View>
     </Pressable>
   );

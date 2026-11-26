@@ -7,6 +7,7 @@ import { usePalette } from '../../vendor/vitrola/primitives';
 const MONO = Platform.select({ ios: 'Menlo', android: 'monospace', default: 'monospace' });
 const FONT = 14;
 const LINE = 21;
+const GUTTER = 42;
 
 function colors(scheme: 'dark' | 'light'): Record<SegmentKind, string> {
   return scheme === 'dark'
@@ -39,10 +40,13 @@ export const CodeEditor = memo(function CodeEditor({ value, onChange, error, onE
   const errorRange = useMemo(() => (error ? { start: offsetOf(value, error.line, error.col), end: Math.max(offsetOf(value, error.endLine, error.endCol), offsetOf(value, error.line, error.col) + 1) } : null), [value, error]);
   const segments = useMemo(() => highlight(value, errorRange), [value, errorRange]);
   const lines = useMemo(() => value.split('\n'), [value]);
+  // Só a coluna do código rola na horizontal; a numeração fica fixa à esquerda (achado #20: ao
+  // focar o campo com uma linha longa, o Android rolava a numeração para fora da tela).
+  const codeViewport = Math.max(0, viewport - GUTTER);
   const editorWidth = useMemo(() => {
     const longest = lines.reduce((length, line) => Math.max(length, line.replace(/\t/g, '    ').length), 0);
-    return Math.max(viewport, 42 + 22 + Math.ceil(longest * FONT * 0.65 * fontScale));
-  }, [fontScale, lines, viewport]);
+    return Math.max(codeViewport, 22 + Math.ceil(longest * FONT * 0.65 * fontScale));
+  }, [fontScale, lines, codeViewport]);
   const suggest = useMemo(() => completions(value, selection.start), [value, selection.start]);
   useEffect(() => {
     setSelection(current => current.end > value.length ? { start: value.length, end: value.length } : current);
@@ -71,13 +75,17 @@ export const CodeEditor = memo(function CodeEditor({ value, onChange, error, onE
     <View style={[styles.root, { backgroundColor: scheme === 'dark' ? '#111720' : '#FAFAFD', borderColor: focused ? theme.accent : theme.border }]}>
       <ScrollView style={styles.flex} keyboardShouldPersistTaps="handled" nestedScrollEnabled
         onLayout={event => setViewport(event.nativeEvent.layout.width)}>
-        <ScrollView horizontal nestedScrollEnabled keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={editorWidth > viewport + 1}>
-          <View style={[styles.row, { width: editorWidth }]}>
-            <Text accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
-              style={[styles.gutter, { color: theme.muted, borderColor: theme.border }]}>
-              {lines.map((_, index) => (error?.line === index + 1 ? `›${index + 1}` : String(index + 1))).join('\n')}
-            </Text>
-            <View style={styles.flex}>
+        <View style={styles.row}>
+          <Text accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+            style={[styles.gutter, { color: theme.muted, borderColor: theme.border }]}>
+            {lines.map((_, index) => (
+              <Text key={index} style={error?.line === index + 1 ? { color: theme.danger, fontWeight: '700' } : undefined}>
+                {index > 0 ? '\n' : ''}{error?.line === index + 1 ? `›${index + 1}` : String(index + 1)}
+              </Text>
+            ))}
+          </Text>
+          <ScrollView horizontal nestedScrollEnabled keyboardShouldPersistTaps="handled" style={styles.flex} showsHorizontalScrollIndicator={editorWidth > codeViewport + 1}>
+            <View style={{ width: editorWidth }}>
               <Text accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
                 style={[styles.code, styles.layer]} pointerEvents="none">
                 {segments.map((s, i) => (
@@ -117,8 +125,8 @@ export const CodeEditor = memo(function CodeEditor({ value, onChange, error, onE
                 style={[styles.code, styles.input]}
               />
             </View>
-          </View>
-        </ScrollView>
+          </ScrollView>
+        </View>
       </ScrollView>
       {error ? (
         <View accessibilityLiveRegion="polite" style={[styles.errorBar, { backgroundColor: scheme === 'dark' ? '#302028' : '#FAECEE' }]}>
@@ -142,7 +150,7 @@ const styles = StyleSheet.create({
   root: { flex: 1, borderRadius: 10, borderCurve: 'continuous', borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
   flex: { flex: 1, minWidth: 0 },
   row: { flexDirection: 'row', paddingVertical: 10 },
-  gutter: { width: 42, textAlign: 'right', paddingRight: 8, borderRightWidth: StyleSheet.hairlineWidth,
+  gutter: { width: GUTTER, textAlign: 'right', paddingRight: 8, borderRightWidth: StyleSheet.hairlineWidth,
     fontFamily: MONO, fontSize: FONT, lineHeight: LINE, includeFontPadding: false },
   code: { fontFamily: MONO, fontSize: FONT, lineHeight: LINE, paddingHorizontal: 9, paddingVertical: 0, margin: 0, includeFontPadding: false },
   layer: { position: 'absolute', left: 0, right: 0, top: 0 },

@@ -29,7 +29,7 @@ export function SettingsScreen() {
       <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 24, paddingLeft: insets.left + 16, paddingRight: insets.right + 16 }]}>
         <Group title="Conexões">
           <Row label="Vitrola" value={library.demo ? 'Demonstração' : !library.ready ? 'Carregando…' : library.vitrola?.name ?? 'Não pareado'} />
-          <Row label="Acervo Sarau" value={library.demo ? 'Demonstração' : !library.ready ? 'Carregando…' : library.server?.name ?? 'Não pareado'} />
+          <Row label="Servidor Sarau (Acervo)" value={library.demo ? 'Demonstração' : !library.ready ? 'Carregando…' : library.server?.name ?? 'Não pareado'} />
           {library.demo ? null : <Action label="Parear ou gerenciar" icon="cloud" onPress={() => go('pairing')} />}
         </Group>
         <Group title="Gravações">
@@ -43,20 +43,20 @@ export function SettingsScreen() {
           <Segmented label="Faixa do pitch" value={String(settings.pitchRange)} onChange={v => update({ pitchRange: Number(v) as 0.08 | 0.16 | 0.5 })}
             options={[{ id: '0.08', label: '±8 %' }, { id: '0.16', label: '±16 %' }, { id: '0.5', label: '±50 %' }]} />
           <DjSliderSettings />
-          <Text style={[styles.label, { color: theme.ink }]}>Saída do fone (cue)</Text>
-          <Segmented label="Saída do fone" value={cueOutput.routing} onChange={selectCueRouting} disabled={cueOutput.busy}
+          <Text style={[styles.label, { color: theme.ink }]}>Saída de pré-escuta (fone)</Text>
+          <Segmented label="Saída de pré-escuta (fone)" value={cueOutput.routing} onChange={selectCueRouting} disabled={cueOutput.busy}
             options={[{ id: 'masterOnly', label: 'Só master' }, { id: 'splitMono', label: 'Divisão mono' }, { id: 'fourChannel', label: '4 canais' }]} />
           {cueOutput.busy || cueOutput.error ? (
             <Text accessibilityLiveRegion="polite" style={[styles.note, { color: cueOutput.busy ? theme.muted : theme.danger }]}>
               {cueOutput.busy ? 'Verificando saída de áudio…' : cueOutput.error}
             </Text>
           ) : null}
-          <Text style={[styles.note, { color: theme.muted }]}>Divisão mono: master num lado do fone, pré-escuta no outro (cabo em Y). 4 canais exige interface de áudio.</Text>
+          <Text style={[styles.note, { color: theme.muted }]}>A pré-escuta (PFL) toca no fone. Divisão mono: master num lado do fone e pré-escuta no outro (cabo em Y). 4 canais exige interface de áudio.</Text>
         </Group>
         <Group title="Pads">
           <Text style={[styles.label, { color: theme.ink }]}>Velocidade</Text>
           <Segmented label="Velocidade dos pads" value={settings.velocityMode} onChange={v => update({ velocityMode: v })}
-            options={[{ id: 'position', label: 'Posição no pad' }, { id: 'fixed', label: 'Fixa (Full Level)' }]} />
+            options={[{ id: 'position', label: 'Posição no pad' }, { id: 'fixed', label: 'Fixa (nível máximo)' }]} />
           {settings.velocityMode === 'position' ? (
             <Segmented label="Sensibilidade" value={String(settings.velocityCurve)} onChange={v => update({ velocityCurve: Number(v) })}
               options={[{ id: '0.6', label: 'Leve' }, { id: '1', label: 'Normal' }, { id: '1.6', label: 'Firme' }]} />
