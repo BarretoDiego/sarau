@@ -8,6 +8,7 @@ import { useLibrary } from '../../library/provider';
 import type { LibraryTrack } from '../../library/types';
 import { useRouter } from '../../nav/router';
 import { ControlButton, Fader, Segmented } from '../../ui/controls';
+import { RecordButton } from '../../ui/record-button';
 import { usePaletteFor } from '../../ui/cover';
 import { SarauIcon } from '../../ui/icons';
 import { useFormFactor } from '../../ui/layout';
@@ -166,6 +167,7 @@ function DjTopBar({ openLibrary, controls, compact }: { openLibrary: () => void;
       <MasterMeter />
       <XrunBadge compact={compact} />
       {controls}
+      <RecordButton label="dj" compact={compact} />
       <ControlButton label="Abrir biblioteca" icon="library" text={compact ? undefined : 'Biblioteca'} onPress={openLibrary} />
     </GlassSurface>
   );
@@ -248,6 +250,7 @@ function PhoneLandscape({ palettes, mixer, openLibrary, openControls, width, hei
           <Crossfader mixer={mixer} palettes={palettes} length={Math.min(314, usableW * (iconsOnly ? 0.43 : 0.34))} />
           <View style={styles.footerTrailing}>
             <ToolsButton onPress={openControls} iconOnly={iconsOnly} />
+            <RecordButton label="dj" compact={iconsOnly} />
             <ControlButton label="Abrir biblioteca" icon="library" text={iconsOnly ? undefined : 'Biblioteca'} onPress={openLibrary} />
           </View>
         </View>
@@ -479,6 +482,7 @@ function Tablet({ palettes, mixer, width, height, portrait, openLibrary, openCon
         </View>
         <Crossfader mixer={mixer} palettes={palettes} length={Math.min(330, usableW * 0.38)} />
         <View style={styles.footerTrailing}>
+          <RecordButton label="dj" compact={usableW < 735} />
           <ToolsButton onPress={openControls} iconOnly={usableW < 735} />
           <ControlButton label={libraryOpen ? 'Fechar biblioteca' : 'Abrir biblioteca'} icon="library"
             text={usableW >= 735 ? 'Biblioteca' : undefined} active={libraryOpen}

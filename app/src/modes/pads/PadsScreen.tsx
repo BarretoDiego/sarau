@@ -9,6 +9,7 @@ import { useLibrary } from '../../library/provider';
 import type { LibraryTrack } from '../../library/types';
 import { useRouter } from '../../nav/router';
 import { ControlButton, Fader } from '../../ui/controls';
+import { RecordButton } from '../../ui/record-button';
 import { Cover, usePaletteFor } from '../../ui/cover';
 import { SarauIcon } from '../../ui/icons';
 import { useFormFactor } from '../../ui/layout';
@@ -358,6 +359,7 @@ function PadsHeader({ bpm, onBpm, onTap, onStop, demo }: { bpm: number; onBpm: (
         <Text style={[styles.bpmUnit, { color: theme.muted }]}>BPM</Text>
       </Pressable>
       <ControlButton label="Marcar o tempo" icon="tap" onPress={onTap} />
+      <RecordButton label="pads" compact />
       {onStop ? <ControlButton label="Silenciar pads" icon="stop" onPress={onStop} /> : null}
     </View>
   );

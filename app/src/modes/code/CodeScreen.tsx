@@ -15,6 +15,7 @@ import { loadNativeModule, outputChangeStoppedPlayback } from '../../engine/nati
 import type { PadBank } from '../../engine/types';
 import { useRouter } from '../../nav/router';
 import { ControlButton, Segmented } from '../../ui/controls';
+import { RecordButton } from '../../ui/record-button';
 import { usePaletteFor } from '../../ui/cover';
 import { SarauIcon } from '../../ui/icons';
 import { useFormFactor } from '../../ui/layout';
@@ -223,6 +224,7 @@ export function CodeScreen() {
     <Screen palette={palette} glowHeight={235}>
       <TopBar title="Código" subtitle={playing && status === 'Padrão ativo' && output === 'Saída em prévia visual' ? 'Prévia em andamento' : status} compact={compact} right={
         <View style={styles.transport}>
+          <RecordButton label="codigo" compact />
           <ControlButton label="Avaliar o código" icon="check" text={compact ? undefined : 'Avaliar'} onPress={run} />
           <ControlButton label={playing ? 'Parar padrão' : 'Tocar padrão'} icon={playing ? 'stop' : 'play'}
             text={usableWidth >= 380 ? playing ? 'Parar' : 'Tocar' : undefined} active={playing} primary={!playing}

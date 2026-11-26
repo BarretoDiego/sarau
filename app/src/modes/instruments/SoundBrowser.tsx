@@ -224,7 +224,7 @@ const styles = StyleSheet.create({
   art: { height: 64, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
   mark: { color: '#F5EDE3', fontSize: 26, fontWeight: '900', letterSpacing: 1 },
   markOver: { position: 'absolute', right: 10, bottom: 4, fontSize: 18, textShadowColor: '#000A', textShadowRadius: 4 },
-  keyboard: { ...StyleSheet.absoluteFillObject, flexDirection: 'row', paddingHorizontal: 10, paddingTop: 10, gap: 2 },
+  keyboard: { ...StyleSheet.absoluteFill, flexDirection: 'row', paddingHorizontal: 10, paddingTop: 10, gap: 2 },
   whiteKey: { flex: 1, backgroundColor: '#F1ECE2', borderBottomLeftRadius: 4, borderBottomRightRadius: 4 },
   blackKey: { position: 'absolute', right: '-32%', width: '62%', height: '58%', zIndex: 1, backgroundColor: '#17141C',
     borderBottomLeftRadius: 3, borderBottomRightRadius: 3 },

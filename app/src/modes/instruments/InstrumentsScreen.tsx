@@ -5,6 +5,7 @@ import { ActivityIndicator, Platform, ScrollView, StyleSheet, Text, View, useWin
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from '../../nav/router';
 import { ControlButton, Fader, Segmented } from '../../ui/controls';
+import { useMasterRecorder } from '../../ui/record-button';
 import { usePaletteFor } from '../../ui/cover';
 import { Screen, TopBar } from '../../ui/screen';
 import { Sheet } from '../../ui/sheet';
@@ -56,6 +57,12 @@ export function InstrumentsScreen() {
   const [showTake, setShowTake] = useState(false);
   const artwork = usePaletteFor(ARTWORK[instrument]);
   const { kit, prepare, audio, error, recording, toggleRecording, take, playingTake, playTake } = useInstruments();
+  const master = useMasterRecorder('instrumentos');
+  // A tomada grava o MIDI (Estúdio) e o áudio do master (Ajustes → Gravações) juntos.
+  const toggleTake = (tempo: number) => {
+    toggleRecording(tempo);
+    void (recording ? master.stop() : master.start());
+  };
   const library = useLibrary();
   const kitReady = kit === 'ready' || kit === 'demo';
   const sounds = useInstrumentSounds(kitReady);
@@ -100,7 +107,7 @@ export function InstrumentsScreen() {
       onPress={() => setShowTempo(true)} />
     <ControlButton label={recording ? 'Finalizar gravação' : 'Gravar tomada'} icon={recording ? 'stop' : 'record'}
       text={compact ? undefined : recording ? 'Finalizar' : 'Gravar'} color={theme.danger}
-      disabled={kit !== 'ready' || playingTake} active={recording} onPress={() => toggleRecording(bpm)} />
+      disabled={kit !== 'ready' || playingTake} active={recording} onPress={() => toggleTake(bpm)} />
     {take ? <ControlButton label="Abrir tomada MIDI" icon="library"
       active={playingTake} onPress={() => setShowTake(true)} /> : null}
   </View>;

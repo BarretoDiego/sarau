@@ -8,6 +8,7 @@ import { hashSeed, seededRandom } from '../../engine/demo-peaks';
 import { useRouter } from '../../nav/router';
 import { InstrumentTakeCard } from '../instruments/InstrumentsScreen';
 import { ControlButton, Fader } from '../../ui/controls';
+import { RecordButton } from '../../ui/record-button';
 import { usePaletteFor } from '../../ui/cover';
 import { SarauIcon } from '../../ui/icons';
 import { useFormFactor } from '../../ui/layout';
@@ -107,6 +108,7 @@ export function StudioScreen() {
       <TopBar title="Estúdio" subtitle={short ? `Projeto de exemplo · ${BPM} BPM · 4/4` : 'Projeto de exemplo'} compact={short} right={
         <View style={styles.controls}>
           {short ? <PositionReadout position={playhead} /> : null}
+          <RecordButton label="estudio" compact={short} />
           <ControlButton label="Voltar ao início da prévia" icon="refresh" onPress={() => {
             playhead.value = 0;
             setResetCount(current => current + 1);

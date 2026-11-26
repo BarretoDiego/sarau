@@ -9,6 +9,7 @@ import { DjSliderSettings } from '../modes/dj/dj-slider-settings';
 import { useRouter } from '../nav/router';
 import { Segmented } from '../ui/controls';
 import { usePaletteFor } from '../ui/cover';
+import { RecordingsList } from '../ui/recordings-list';
 import { Screen, TopBar } from '../ui/screen';
 import { SettingToggle } from '../ui/setting-toggle';
 import { Action, usePalette } from '../vendor/vitrola/primitives';
@@ -30,6 +31,9 @@ export function SettingsScreen() {
           <Row label="Vitrola" value={library.demo ? 'Demonstração' : !library.ready ? 'Carregando…' : library.vitrola?.name ?? 'Não pareado'} />
           <Row label="Acervo Sarau" value={library.demo ? 'Demonstração' : !library.ready ? 'Carregando…' : library.server?.name ?? 'Não pareado'} />
           {library.demo ? null : <Action label="Parear ou gerenciar" icon="cloud" onPress={() => go('pairing')} />}
+        </Group>
+        <Group title="Gravações">
+          <RecordingsList />
         </Group>
         <Group title="Aparência">
           <ThemePicker />
