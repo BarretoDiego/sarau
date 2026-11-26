@@ -539,6 +539,56 @@ fn invalid_json_sets_error_code_and_message() {
 }
 
 #[test]
+fn sync_outside_the_pitch_range_is_refused_with_a_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_click_track(dir.path());
+    let e = Engine::new(2);
+    let load = |deck: u32, bpm: f64| {
+        let job = e.cmd(&format!(
+            r#"{{"type":"loadDeckFile","deck":{deck},"path":{},"bpm":{bpm}}}"#,
+            serde_json::json!(path)
+        ));
+        assert!(job > 0, "{}", last_error());
+        e.wait_event("deckLoaded");
+        // Publish a snapshot with the new grid (the range check reads it).
+        e.render(512);
+    };
+    load(0, 120.0);
+    // Declared at 194 BPM (a doubled detection of ~97): +23,7 % after folding.
+    load(1, 194.0);
+    assert_eq!(e.cmd(r#"{"type":"play","deck":0}"#), SSA_OK);
+    e.render(512);
+
+    assert_eq!(
+        e.cmd(r#"{"type":"sync","deck":1,"maxRange":0.08}"#),
+        SSA_ERR_INVALID_ARGUMENT
+    );
+    assert!(last_error().contains("pitch range"), "{}", last_error());
+    e.render(512);
+    let d = e.snapshot().decks[1];
+    assert_eq!(d.synced_to, -1);
+    assert!((d.tempo - 1.0).abs() < 1e-12);
+
+    assert_eq!(
+        e.cmd(r#"{"type":"sync","deck":1,"maxRange":0}"#),
+        SSA_ERR_INVALID_ARGUMENT
+    );
+
+    // Half time of the master fits: synced at 1.0 with the octave fold.
+    load(1, 240.0);
+    assert_eq!(
+        e.cmd(r#"{"type":"sync","deck":1,"master":0,"maxRange":0.08}"#),
+        SSA_OK,
+        "{}",
+        last_error()
+    );
+    e.render(512);
+    let d = e.snapshot().decks[1];
+    assert_eq!(d.synced_to, 0);
+    assert!((d.tempo - 1.0).abs() < 1e-9, "tempo {}", d.tempo);
+}
+
+#[test]
 fn missing_file_reports_load_failed() {
     let e = Engine::new(2);
     let job = e.cmd(r#"{"type":"loadDeckFile","deck":0,"path":"/nonexistent/track.flac"}"#);

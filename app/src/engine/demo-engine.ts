@@ -1,5 +1,5 @@
 import { generateDemoPeaks, peakAt } from './demo-peaks.ts';
-import { beatsToSecs, clamp, crossfaderGains, faderGain, syncRatio } from './mixer-math.ts';
+import { beatsToSecs, clamp, crossfaderGains, faderGain, planSync } from './mixer-math.ts';
 import type {
   BandPeaks, CrossfaderCurve, CueRouting, DeckIndex, DeckSnapshot, EngineListener, EngineSnapshot, HotCueIndex,
   AppEngine, InstrumentVoiceId, InstrumentZone, LoopState, NoteRepeatDivision, PadBank, PadIndex, PreviewOptions,
@@ -37,6 +37,11 @@ type DeckState = {
   scratching: boolean;
   jogNudge: number;
   peaks?: BandPeaks;
+  /** Deck seguido pelo SYNC (null = livre). */
+  syncedTo: number | null;
+  syncFold: number;
+  syncRange?: number;
+  ended: boolean;
 };
 
 type PadVoice = { level: number; repeat: { division: NoteRepeatDivision; swing: number; nextAt: number; velocity: number } | null; held: boolean };
@@ -50,6 +55,7 @@ function emptyDeck(): DeckState {
     source: null, title: '', positionSecs: 0, durationSecs: 0, playing: false, bpm: 0, key: '',
     tempoRatio: 1, keylock: true, loop: null, hotCues: Array(8).fill(null), cuePoint: 0,
     trimDb: 0, eq: [1, 1, 1], filter: 0, fader: 1, pfl: false, scratching: false, jogNudge: 0,
+    syncedTo: null, syncFold: 1, ended: false,
   };
 }
 
@@ -114,7 +120,14 @@ export class DemoEngine implements AppEngine {
     this.emit();
   }
 
-  play(deck: DeckIndex): void { this.ifLoaded(deck, d => { d.playing = true; }); }
+  play(deck: DeckIndex): void {
+    this.ifLoaded(deck, d => {
+      // Como o motor: depois do fim, PLAY recomeça do início.
+      if (d.ended) d.positionSecs = 0;
+      d.ended = false;
+      d.playing = true;
+    });
+  }
   pause(deck: DeckIndex): void { this.ifLoaded(deck, d => { d.playing = false; }); }
 
   cue(deck: DeckIndex): void {
@@ -124,11 +137,11 @@ export class DemoEngine implements AppEngine {
   }
 
   seek(deck: DeckIndex, secs: number): void {
-    this.ifLoaded(deck, d => { d.positionSecs = clamp(secs, 0, d.durationSecs); });
+    this.ifLoaded(deck, d => { d.positionSecs = clamp(secs, 0, d.durationSecs); d.ended = false; });
   }
 
   setTempo(deck: DeckIndex, ratio: number): void {
-    this.ifLoaded(deck, d => { d.tempoRatio = clamp(ratio, 0.5, 1.5); });
+    this.ifLoaded(deck, d => { d.tempoRatio = clamp(ratio, 0.5, 1.5); d.syncedTo = null; });
   }
 
   setKeylock(deck: DeckIndex, on: boolean): void { this.ifLoaded(deck, d => { d.keylock = on; }); }
@@ -174,11 +187,19 @@ export class DemoEngine implements AppEngine {
     });
   }
 
-  sync(deck: DeckIndex): void {
+  sync(deck: DeckIndex, maxRange?: number): void {
     this.ifLoaded(deck, d => {
-      const leader = this.decks.find((other, i) => i !== deck && other.source && other.playing) ?? this.decks.find((other, i) => i !== deck && other.source);
-      if (!leader) return;
-      d.tempoRatio = clamp(syncRatio(d.bpm, leader.bpm * leader.tempoRatio), 0.5, 1.5);
+      const pick = (playing: boolean) => this.decks.findIndex((other, i) => i !== deck && other.source && (!playing || other.playing));
+      const leader = pick(true) >= 0 ? pick(true) : pick(false);
+      const master = this.decks[leader];
+      if (!master) return;
+      const raw = (master.bpm * master.tempoRatio) / d.bpm;
+      const plan = planSync(d.bpm, master.bpm * master.tempoRatio, maxRange);
+      if (!plan.ok) return;
+      d.tempoRatio = plan.ratio;
+      d.syncedTo = leader;
+      d.syncFold = plan.ratio / raw;
+      d.syncRange = maxRange;
     });
   }
 
@@ -368,7 +389,14 @@ export class DemoEngine implements AppEngine {
         const length = d.loop.endSecs - d.loop.startSecs;
         d.positionSecs = length > 0 ? d.loop.startSecs + ((d.positionSecs - d.loop.startSecs) % length) : d.loop.startSecs;
       }
-      if (d.positionSecs >= d.durationSecs) { d.positionSecs = d.durationSecs; d.playing = false; }
+      if (d.positionSecs >= d.durationSecs) { d.positionSecs = d.durationSecs; d.playing = false; d.ended = true; }
+    }
+    // Decks em SYNC acompanham o andamento do mestre, dentro da faixa de pitch.
+    for (const d of this.decks) {
+      const master = d.syncedTo === null ? undefined : this.decks[d.syncedTo];
+      if (!master?.source || !(d.bpm > 0)) continue;
+      const ratio = ((master.bpm * master.tempoRatio) / d.bpm) * d.syncFold;
+      d.tempoRatio = d.syncRange === undefined ? ratio : clamp(ratio, 1 - d.syncRange, 1 + d.syncRange);
     }
     if (this.preview && this.clockSecs >= this.preview.endsAt) {
       this.preview = null;
@@ -443,6 +471,7 @@ export class DemoEngine implements AppEngine {
         positionSecs: d.positionSecs, durationSecs: d.durationSecs, playing: d.playing,
         bpm: d.bpm, effectiveBpm: d.bpm * d.tempoRatio, key: d.key, tempoRatio: d.tempoRatio, keylock: d.keylock,
         loop: d.loop ? { ...d.loop } : null, hotCues: [...d.hotCues], vu, peaks: d.peaks, pfl: d.pfl,
+        synced: d.syncedTo !== null, ended: d.ended,
       };
     });
     for (const voice of this.pads.values()) master = Math.max(master, voice.level * 0.9);

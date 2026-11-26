@@ -40,7 +40,13 @@ export type NativeEngineOptions = StartOptions & {
   onEvent?: (event: EngineEvent) => void;
 };
 
-type DeckRequest = { meta: TrackMeta; path?: string };
+type DeckRequest = {
+  meta: TrackMeta;
+  source: TrackSource;
+  path?: string;
+  /** Already retried with the server-side transcode (see `transcodedFallbackUrl`). */
+  transcoded?: boolean;
+};
 type DeckInfo = {
   meta: TrackMeta | null;
   analysedBpm: number;
@@ -50,7 +56,40 @@ type DeckInfo = {
   request?: DeckRequest;
   decoding?: { job: number; request: DeckRequest };
   loadStatus?: DeckSnapshot['loadStatus'];
+  /** Last failed request: its title stays on the deck with the reason. */
+  failure?: { title: string; reason: string };
 };
+
+/** Decoder refusals that a transcoded stream can fix (container/codec the engine cannot read). */
+const FORMAT_ERROR = /unsupported media|no audio track|decode error|unknown sample rate/i;
+
+/**
+ * Same OpenSubsonic song as MP3 320 kb/s (`stream?format=mp3&maxBitRate=320`), for files whose
+ * container or codec the engine cannot decode (e.g. Opus, or anything a server stores outside
+ * FLAC/ALAC/AAC/MP3/Vorbis/WAV/AIFF). Keeps the id and the credentials of `url`. Null when `url`
+ * is not an OpenSubsonic `download`/`stream` URL or is already an MP3 transcode.
+ */
+export function transcodedFallbackUrl(url: string): string | null {
+  const q = url.indexOf('?');
+  const path = q < 0 ? url : url.slice(0, q);
+  const query = q < 0 ? '' : url.slice(q + 1);
+  const match = /\/rest\/(download|stream)(\.view)?$/.exec(path);
+  if (!match) return null;
+  const params = query.split('&').filter(Boolean);
+  if (params.includes('format=mp3')) return null;
+  const kept = params.filter(p => !/^(format|maxBitRate)=/.test(p));
+  const base = `${path.slice(0, path.length - match[0].length)}/rest/stream${match[2] ?? ''}`;
+  return `${base}?${[...kept, 'format=mp3', 'maxBitRate=320'].join('&')}`;
+}
+
+/** Engine/downloader message → short pt-BR reason for the deck (never contains the URL). */
+export function describeLoadError(message: string): string {
+  if (/unsupported media|unknown sample rate/i.test(message)) return 'Formato não suportado';
+  if (/no audio track/i.test(message)) return 'Arquivo sem áudio';
+  if (/decode error|decoder limit/i.test(message)) return 'Arquivo danificado';
+  if (/download|http|network|timed? ?out|offline|i\/o error/i.test(message)) return 'Falha no download';
+  return 'Não foi possível abrir a faixa';
+}
 
 /** Reads the 3-band (+ overall) waveform peaks of a deck, or null before its analysis finished. */
 export function getPeaks(mod: SarauEngineNativeModule, deck: number): NativePeaks | null {
@@ -125,6 +164,10 @@ export function createNativeSarauEngine(mod: SarauEngineNativeModule, options: N
       vu: raw.vu,
       peaks: info?.peaks,
       pfl: raw.pfl,
+      pendingTitle: info?.request?.meta.title ?? (info?.loadStatus === 'failed' ? info.failure?.title : undefined),
+      loadError: info?.loadStatus === 'failed' ? info.failure?.reason : undefined,
+      synced: raw.syncedTo >= 0,
+      ended: raw.ended,
     };
   };
 
@@ -142,10 +185,11 @@ export function createNativeSarauEngine(mod: SarauEngineNativeModule, options: N
     complete?.(loaded);
   };
 
-  const finishDeckRequest = (info: DeckInfo, request: DeckRequest, loaded: boolean) => {
+  const finishDeckRequest = (info: DeckInfo, request: DeckRequest, loaded: boolean, message = '') => {
     if (info.request !== request) return;
     info.request = undefined;
     info.loadStatus = loaded ? undefined : 'failed';
+    info.failure = loaded ? undefined : { title: request.meta.title, reason: describeLoadError(message) };
   };
 
   // Downloads can race, but only one decode per deck may install audio at a time.
@@ -190,9 +234,13 @@ export function createNativeSarauEngine(mod: SarauEngineNativeModule, options: N
         if (event.deck !== undefined) {
           const info = decks[event.deck];
           if (info?.decoding?.job === event.job) {
-            finishDeckRequest(info, info.decoding.request, false);
+            const { request } = info.decoding;
             info.decoding = undefined;
-            submitDeckFile(event.deck, info);
+            const message = event.type === 'loadFailed' ? event.message : 'superseded';
+            if (event.type !== 'loadFailed' || !retryTranscoded(event.deck as DeckIndex, info, request, message)) {
+              finishDeckRequest(info, request, false, message);
+              submitDeckFile(event.deck, info);
+            }
           }
         }
         if (event.type === 'loadSuperseded') break;
@@ -244,31 +292,54 @@ export function createNativeSarauEngine(mod: SarauEngineNativeModule, options: N
     }
   };
 
+  /** Downloads (if needed) `source` for `request` and submits it to the deck decoder. */
+  const fetchDeckRequest = (deck: DeckIndex, info: DeckInfo, request: DeckRequest, source: TrackSource) => {
+    resolvePath(source)
+      .then(path => {
+        if (disposed || info.request !== request) return;
+        if (path === null) {
+          finishDeckRequest(info, request, false, 'no audio');
+          return;
+        }
+        request.path = path;
+        submitDeckFile(deck, info);
+      })
+      // The message comes from the native downloader, which never includes the URL.
+      .catch((e: unknown) => {
+        if (disposed || info.request !== request) return;
+        const message = `download failed: ${e instanceof Error ? e.message : String(e)}`;
+        finishDeckRequest(info, request, false, message);
+        onError(message);
+      });
+  };
+
+  /**
+   * The decoder refused the original file (container/codec it cannot read): ask the OpenSubsonic
+   * server once for an MP3 320 transcode of the same song. True when the retry was started.
+   */
+  function retryTranscoded(deck: DeckIndex, info: DeckInfo, request: DeckRequest, message: string): boolean {
+    const { source } = request;
+    if (disposed || request.transcoded || info.request !== request || source.kind !== 'url' || !FORMAT_ERROR.test(message)) return false;
+    const url = transcodedFallbackUrl(source.url);
+    if (!url) return false;
+    request.transcoded = true;
+    request.path = undefined;
+    onError(`deck ${deck}: original file not decodable (${message}); retrying with a server transcode`);
+    fetchDeckRequest(deck, info, request, { ...source, url, cacheKey: `${source.cacheKey}#mp3-320` });
+    return true;
+  }
+
   const engine: SarauEngine = {
     kind: 'native',
 
     loadTrack(deck: DeckIndex, source: TrackSource) {
       const info = decks[deck];
       if (!info) return;
-      const request: DeckRequest = { meta: source.meta };
+      const request: DeckRequest = { meta: source.meta, source };
       info.request = request;
       info.loadStatus = 'loading';
-      resolvePath(source)
-        .then(path => {
-          if (disposed || info.request !== request) return;
-          if (path === null) {
-            finishDeckRequest(info, request, false);
-            return;
-          }
-          request.path = path;
-          submitDeckFile(deck, info);
-        })
-        // The message comes from the native downloader, which never includes the URL.
-        .catch((e: unknown) => {
-          if (disposed || info.request !== request) return;
-          finishDeckRequest(info, request, false);
-          onError(`download failed: ${e instanceof Error ? e.message : String(e)}`);
-        });
+      info.failure = undefined;
+      fetchDeckRequest(deck, info, request, source);
     },
     play: deck => void send({ type: 'play', deck }),
     pause: deck => void send({ type: 'pause', deck }),
@@ -286,7 +357,7 @@ export function createNativeSarauEngine(mod: SarauEngineNativeModule, options: N
     loopBeats: (deck, beats) => void send({ type: 'loopBeats', deck, beats }),
     loopExit: deck => void send({ type: 'loopExit', deck }),
     beatJump: (deck, beats) => void send({ type: 'beatJump', deck, beats }),
-    sync: deck => void send({ type: 'sync', deck }),
+    sync: (deck, maxRange) => void send(maxRange === undefined ? { type: 'sync', deck } : { type: 'sync', deck, maxRange }),
 
     setTrim: (deck, db) => void send({ type: 'setTrim', deck, db }),
     setEq: (deck, low, mid, high) => void send({ type: 'setEq', deck, low, mid, high }),

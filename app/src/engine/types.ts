@@ -78,6 +78,10 @@ export type DeckSnapshot = {
   coverUrl?: string;
   /** Status da escolha para este deck enquanto a faixa atual permanece disponível. */
   loadStatus?: 'loading' | 'failed';
+  /** Título da faixa pedida enquanto carrega ou depois que falhou (o deck pode seguir com a anterior). */
+  pendingTitle?: string;
+  /** Motivo da falha, em pt-BR para a tela (ex.: "Formato não suportado"), quando `loadStatus` é `failed`. */
+  loadError?: string;
   positionSecs: number;
   durationSecs: number;
   playing: boolean;
@@ -98,6 +102,10 @@ export type DeckSnapshot = {
   peaks?: BandPeaks;
   /** Pré-escuta (PFL / cue no fone) ligada. */
   pfl: boolean;
+  /** SYNC ligado: o deck segue o andamento de outro (desliga ao mexer no pitch). */
+  synced?: boolean;
+  /** A faixa tocou até o fim; PLAY recomeça do início. */
+  ended?: boolean;
 };
 
 export type EngineSnapshot = {
@@ -261,7 +269,12 @@ export interface SarauEngine {
   loopBeats(deck: DeckIndex, beats: number): void;
   loopExit(deck: DeckIndex): void;
   beatJump(deck: DeckIndex, beats: number): void;
-  sync(deck: DeckIndex): void;
+  /**
+   * SYNC com o deck mestre (o outro que toca, senão o outro carregado). `maxRange` (fração, ex. 0,08)
+   * é a faixa de pitch de Ajustes: o motor recusa quando nem dobrando/meio tempo a razão cabe nela
+   * (a UI explica com `planSync` antes de chamar).
+   */
+  sync(deck: DeckIndex, maxRange?: number): void;
 
   // Mixer
   /** Trim em dB (−12..+12). */

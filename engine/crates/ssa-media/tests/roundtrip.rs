@@ -232,3 +232,48 @@ fn flac_fixture_decodes() {
     }
     assert_eq!(left, buf.left);
 }
+
+/// Same signal as [`flac_fixture`] in an MP4 container (what OpenSubsonic servers such as the
+/// Vitrola serve for iTunes/Apple Music libraries). Generated once from the FLAC fixture with
+/// `ffmpeg -i sine_440_660_stereo.flac -c:a aac -b:a 64k sine_440_660_stereo_aac.m4a` and
+/// `ffmpeg -i sine_440_660_stereo.flac -c:a alac sine_440_660_stereo_alac.m4a`.
+fn m4a_fixture(codec: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("testdata/sine_440_660_stereo_{codec}.m4a"))
+}
+
+#[test]
+fn alac_m4a_fixture_decodes_losslessly() {
+    let flac = decode_file(&flac_fixture()).unwrap();
+    let alac = decode_file(&m4a_fixture("alac")).unwrap();
+    assert_eq!(alac.sample_rate, 44_100);
+    // ALAC is lossless: same frames, same samples as the FLAC source.
+    assert_eq!(alac, flac);
+    let bytes = std::fs::read(m4a_fixture("alac")).unwrap();
+    assert_eq!(decode_bytes(bytes, Some("m4a")).unwrap(), flac);
+}
+
+#[test]
+fn aac_m4a_fixture_decodes() {
+    let buf = decode_file(&m4a_fixture("aac")).unwrap();
+    assert_eq!(buf.sample_rate, 44_100);
+    // AAC frames are 1024 samples (+ encoder priming): length within a couple of frames.
+    let frames = buf.frames() as i64;
+    assert!((frames - 22_050).abs() <= 3 * 1024, "frames {frames}");
+    // Skip the priming/fade-in edges before measuring.
+    let mid = |x: &[f32]| x[4096..x.len() - 4096].to_vec();
+    assert!((estimate_hz(&mid(&buf.left), 44_100) - 440.0).abs() < 10.0);
+    assert!((estimate_hz(&mid(&buf.right), 44_100) - 660.0).abs() < 10.0);
+    let peak_l = mid(&buf.left).iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    // Lossy at 64 kb/s: ffmpeg's own decoder reports the same ~-4.2 dBFS peak for this file.
+    assert!((peak_l - 0.5).abs() < 0.15, "peak {peak_l}");
+
+    // Bytes without a hint (sniffed) and streaming agree with the file path.
+    let bytes = std::fs::read(m4a_fixture("aac")).unwrap();
+    assert_eq!(decode_bytes(bytes, None).unwrap(), buf);
+    let mut dec = StreamingDecoder::open(&m4a_fixture("aac")).unwrap();
+    let mut left = Vec::new();
+    while let Some(c) = dec.next_chunk() {
+        left.extend(c.unwrap().0);
+    }
+    assert_eq!(left, buf.left);
+}

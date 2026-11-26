@@ -50,7 +50,7 @@ export function buildBandPaths(peaks: BandPeaks, pxPerSec: number, height: numbe
  * Waveform rolante de 3 bandas (Skia). O playhead fica fixo no centro e a forma de onda corre por baixo,
  * movida por um valor compartilhado (sem re-render do React a 60 Hz). Superfície opaca (nunca vidro).
  */
-export const ScrollingWaveform = memo(function ScrollingWaveform({ deck, loaded, peaks, position, height, pxPerSec = 70, accent, label, loop, cues }: {
+export const ScrollingWaveform = memo(function ScrollingWaveform({ deck, loaded, peaks, position, height, pxPerSec = 70, accent, label, loop, cues, ended }: {
   deck: DeckIndex;
   loaded: boolean;
   peaks?: BandPeaks;
@@ -62,6 +62,8 @@ export const ScrollingWaveform = memo(function ScrollingWaveform({ deck, loaded,
   label: string;
   loop?: { startSecs: number; endSecs: number } | null;
   cues?: (number | null)[];
+  /** A faixa tocou até o fim: o final costuma ser silêncio, então a tela diz isso em vez de uma linha reta. */
+  ended?: boolean;
 }) {
   const scheme = useColorScheme() === 'light' ? 'light' : 'dark';
   const colors = bandColors(scheme);
@@ -125,6 +127,7 @@ export const ScrollingWaveform = memo(function ScrollingWaveform({ deck, loaded,
     <GestureDetector gesture={gesture} touchAction="pan-y">
       <View onLayout={onLayout} accessibilityLabel={label} accessible accessibilityRole="adjustable"
         accessibilityState={{ disabled: !enabled }}
+        accessibilityValue={ended ? { text: 'Fim da faixa' } : undefined}
         accessibilityHint={enabled ? 'Arraste horizontalmente para fazer scratch. Use Ajustar para avançar ou voltar um segundo.' : undefined}
         accessibilityActions={enabled ? [{ name: 'increment', label: 'Avançar um segundo' }, { name: 'decrement', label: 'Voltar um segundo' }] : undefined}
         onAccessibilityAction={({ nativeEvent: { actionName } }) => {
@@ -164,11 +167,11 @@ export const ScrollingWaveform = memo(function ScrollingWaveform({ deck, loaded,
             {paths ? <Rect x={width / 2 - 3} y={0} width={6} height={2.5} color={accent} /> : null}
           </Canvas>
         ) : null}
-        {scratching || loaded && !paths ? (
+        {scratching || loaded && (!paths || ended) ? (
           <View pointerEvents="none" importantForAccessibility="no-hide-descendants"
             style={[styles.interaction, { backgroundColor: alpha(colors.bg, 0.94) }]}>
             <Text style={[styles.interactionText, { color: scratching ? accent : theme.muted }]} maxFontSizeMultiplier={1.25}>
-              {scratching ? 'Scratch' : 'Sem forma de onda'}
+              {scratching ? 'Scratch' : !paths ? 'Sem forma de onda' : 'Fim da faixa · PLAY recomeça'}
             </Text>
           </View>
         ) : null}

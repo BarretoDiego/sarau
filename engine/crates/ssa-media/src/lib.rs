@@ -1,6 +1,7 @@
 //! Media decoding and WAV writing for the Sarau audio engine.
 //!
-//! - [`decode_file`] / [`decode_bytes`] decode a whole file (FLAC, WAV, MP3, Ogg Vorbis)
+//! - [`decode_file`] / [`decode_bytes`] decode a whole file (FLAC, WAV, AIFF, MP3, Ogg Vorbis,
+//!   MP4/M4A or CAF with AAC-LC or ALAC; Opus is not supported)
 //!   into an [`ssa_dsp::AudioBuffer`] (planar stereo `f32`, mono duplicated, >2 channels keep
 //!   the first two).
 //! - [`StreamingDecoder`] yields the same samples in chunks, so a DJ deck can start playing

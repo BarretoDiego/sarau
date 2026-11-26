@@ -129,6 +129,8 @@ const symbols = {
   history: ['clock.arrow.circlepath', 'history'],
   edit: ['pencil', 'edit'],
   filter: ['line.3.horizontal.decrease.circle', 'filter_list'],
+  // Sarau: "Ler QR Code" em Conexões.
+  qr: ['qrcode.viewfinder', 'qr_code_scanner'],
 } satisfies Record<string, [PlatformSymbols['ios'], PlatformSymbols['android']]>;
 
 export type IconName = keyof typeof symbols;

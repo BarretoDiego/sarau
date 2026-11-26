@@ -73,7 +73,8 @@ export type EngineCommand =
   | { type: 'loopBeats'; deck: number; beats: number }
   | { type: 'loopExit'; deck: number }
   | { type: 'beatJump'; deck: number; beats: number }
-  | { type: 'sync'; deck: number; master?: number }
+  /** `maxRange` (fraction, e.g. 0.08): refused (error) when even half/double time needs more pitch. */
+  | { type: 'sync'; deck: number; master?: number; maxRange?: number }
   | { type: 'unloadDeck'; deck: number }
   | { type: 'loadDeckFile'; deck: number; path: string; bpm?: number; firstBeatSecs?: number }
   // Mixer

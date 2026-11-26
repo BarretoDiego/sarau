@@ -24,7 +24,7 @@ pub use command::{
     BeatInfo, Command, DeckId, Event, Garbage, LoopMode, MAX_PAD_SAMPLES, PadBus, PadId, PadMode,
     PadParams, PadSample, PadSamples, SampleLoop, XfaderAssign,
 };
-pub use engine::{Engine, EngineHandle, create_engine};
+pub use engine::{Engine, EngineHandle, create_engine, sync_tempo_ratio};
 pub use record::{RecordReader, RecordTap, record_tap};
 pub use ssa_stretch::StretchQuality;
 pub use telemetry::{DeckSnapshot, EngineSnapshot};

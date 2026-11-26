@@ -380,7 +380,11 @@ impl Engine {
             }
             Command::LoopExit { deck } => self.with_deck(deck, Deck::loop_exit),
             Command::BeatJump { deck, beats } => self.with_deck(deck, |d| d.beat_jump(beats, bpm)),
-            Command::Sync { deck, master } => self.sync(deck, master),
+            Command::Sync {
+                deck,
+                master,
+                max_range,
+            } => self.sync(deck, master, max_range),
             Command::SetTrim { deck, gain } => {
                 self.with_channel(deck, |c| c.trim.set_target(gain.max(0.0)))
             }
@@ -459,44 +463,48 @@ impl Engine {
         }
     }
 
-    /// Tempo ratio that makes `deck` match `master`, folding half/double time.
-    fn sync_ratio(&self, deck: DeckId, master: DeckId) -> Option<f64> {
+    /// Raw tempo ratio (`master` effective BPM / `deck` original BPM), before octave folding.
+    fn raw_sync_ratio(&self, deck: DeckId, master: DeckId) -> Option<f64> {
         let target = self.decks.get(master)?.effective_bpm()?;
         let own = self.decks.get(deck)?.original_bpm()?;
-        let mut ratio = target / own;
-        while ratio > 1.5 {
-            ratio /= 2.0;
-        }
-        while ratio < 0.75 {
-            ratio *= 2.0;
-        }
-        Some(ratio)
+        Some(target / own)
     }
 
-    fn sync(&mut self, deck: DeckId, master: DeckId) {
+    fn sync(&mut self, deck: DeckId, master: DeckId, max_range: Option<f64>) {
         if deck == master {
             return;
         }
-        let (Some(ratio), Some(phase)) = (
-            self.sync_ratio(deck, master),
+        let (Some(raw), Some(phase)) = (
+            self.raw_sync_ratio(deck, master),
             self.decks.get(master).and_then(Deck::beat_phase),
         ) else {
+            return;
+        };
+        // Out of range even after folding: refuse (the deck keeps its tempo and link state).
+        let Some(ratio) = sync_tempo_ratio(raw, max_range) else {
             return;
         };
         if let Some(d) = self.decks.get_mut(deck) {
             d.follow_tempo(ratio);
             d.synced_to = Some(master);
+            d.sync_fold = ratio / raw;
+            d.sync_range = max_range;
             d.align_phase(phase);
         }
     }
 
-    /// Synced decks follow tempo changes of their master every block.
+    /// Synced decks follow tempo changes of their master every block, keeping the octave fold
+    /// chosen at SYNC time and staying inside the allowed pitch range.
     fn follow_sync(&mut self) {
         for i in 0..self.decks.len() {
             if let Some(master) = self.decks.get(i).and_then(|d| d.synced_to)
-                && let Some(ratio) = self.sync_ratio(i, master)
+                && let Some(raw) = self.raw_sync_ratio(i, master)
                 && let Some(d) = self.decks.get_mut(i)
             {
+                let mut ratio = raw * d.sync_fold;
+                if let Some(range) = d.sync_range {
+                    ratio = ratio.clamp(1.0 - range, 1.0 + range);
+                }
                 d.follow_tempo(ratio);
             }
         }
@@ -726,5 +734,29 @@ impl Default for EngineConfig {
             command_capacity: 1_024,
             stretch_quality: StretchQuality::High,
         }
+    }
+}
+
+/// Tempo ratio SYNC applies for a raw ratio `master BPM / own BPM`: folded by octaves (half or
+/// double time) to the ratio closest to 1, i.e. into `[2/3, 4/3)`.
+///
+/// With `max_range` (fraction, e.g. `0.08` = ±8 %) returns `None` when even the folded ratio is
+/// outside `1 ± max_range`, so a doubled BPM detection never drags a deck to +24 %. Also `None`
+/// for a non-positive or non-finite ratio.
+#[must_use]
+pub fn sync_tempo_ratio(raw: f64, max_range: Option<f64>) -> Option<f64> {
+    if !(raw.is_finite() && raw > 0.0) {
+        return None;
+    }
+    let mut ratio = raw;
+    while ratio >= 4.0 / 3.0 {
+        ratio /= 2.0;
+    }
+    while ratio < 2.0 / 3.0 {
+        ratio *= 2.0;
+    }
+    match max_range {
+        Some(range) if (ratio - 1.0).abs() > range.max(0.0) + 1e-9 => None,
+        _ => Some(ratio),
     }
 }

@@ -40,6 +40,28 @@ export function syncRatio(followerBpm: number, leaderEffectiveBpm: number): numb
   return candidates.reduce((best, ratio) => (Math.abs(ratio - 1) < Math.abs(best - 1) ? ratio : best));
 }
 
+export type SyncPlan =
+  | { ok: true; ratio: number }
+  /** `needed`: razão que o SYNC precisaria (já dobrada/metade), para explicar a recusa. */
+  | { ok: false; reason: 'no-bpm' }
+  | { ok: false; reason: 'out-of-range'; needed: number };
+
+/**
+ * SYNC com a faixa de pitch configurada (Ajustes ±8/16/50 %). Igual ao motor Rust
+ * (`ssa_core::sync_tempo_ratio`): dobra/metade até a razão mais próxima de 1 (`[2/3, 4/3)`) e recusa
+ * quando nem assim cabe em `1 ± maxRange` (ex.: BPM detectado em dobro levaria o deck a +24 %).
+ */
+export function planSync(followerBpm: number, leaderEffectiveBpm: number, maxRange?: number): SyncPlan {
+  if (!(followerBpm > 0) || !(leaderEffectiveBpm > 0)) return { ok: false, reason: 'no-bpm' };
+  let ratio = leaderEffectiveBpm / followerBpm;
+  while (ratio >= 4 / 3) ratio /= 2;
+  while (ratio < 2 / 3) ratio *= 2;
+  if (maxRange !== undefined && Math.abs(ratio - 1) > Math.max(0, maxRange) + 1e-9) {
+    return { ok: false, reason: 'out-of-range', needed: ratio };
+  }
+  return { ok: true, ratio };
+}
+
 /** Duração de `beats` batidas em segundos de áudio original (antes do stretch). */
 export function beatsToSecs(beats: number, bpm: number): number {
   return bpm > 0 ? (beats * 60) / bpm : 0;

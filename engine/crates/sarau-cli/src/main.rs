@@ -157,7 +157,14 @@ fn play(args: &[String]) -> Result<()> {
     }
     if tracks.len() == 2 {
         send(&mut handle, Command::SetCrossfader(0.0))?;
-        send(&mut handle, Command::Sync { deck: 1, master: 0 })?;
+        send(
+            &mut handle,
+            Command::Sync {
+                deck: 1,
+                master: 0,
+                max_range: None,
+            },
+        )?;
     }
     let started = Instant::now();
     while started.elapsed().as_secs_f64() < secs {
@@ -253,7 +260,14 @@ fn mix(args: &[String]) -> Result<()> {
                 },
             )?;
             send(&mut h, Command::Play { deck: 1 })?;
-            send(&mut h, Command::Sync { deck: 1, master: 0 })?;
+            send(
+                &mut h,
+                Command::Sync {
+                    deck: 1,
+                    master: 0,
+                    max_range: None,
+                },
+            )?;
             started_b = true;
         }
         if started_b {

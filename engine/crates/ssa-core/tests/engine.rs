@@ -8,6 +8,7 @@ use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use ssa_core::{
     BeatInfo, Command, Engine, EngineConfig, EngineHandle, LoopMode, PadBus, PadMode, PadParams,
     PadSample, PadSamples, SampleLoop, StretchQuality, XfaderAssign, create_engine,
+    sync_tempo_ratio,
 };
 use ssa_dsp::{AudioBuffer, CrossfaderCurve, EqBand, EqBandKind, EqPreset};
 
@@ -201,7 +202,11 @@ fn render_path_never_allocates_with_every_feature_active() {
             deck: 0,
             ratio: 1.04,
         },
-        Command::Sync { deck: 1, master: 0 },
+        Command::Sync {
+            deck: 1,
+            master: 0,
+            max_range: None,
+        },
         Command::SetEq {
             deck: 0,
             low: 0.0,
@@ -489,7 +494,14 @@ fn sync_locks_tempo_and_phase_without_drift_over_thirty_seconds() {
     send(&mut h, Command::Play { deck: 0 });
     send(&mut h, Command::Play { deck: 1 });
     render_secs(&mut e, 1.0);
-    send(&mut h, Command::Sync { deck: 1, master: 0 });
+    send(
+        &mut h,
+        Command::Sync {
+            deck: 1,
+            master: 0,
+            max_range: None,
+        },
+    );
     render_secs(&mut e, 30.0);
     let s = h.snapshot();
     assert!((s.decks[1].effective_bpm.unwrap() - 124.0).abs() < 1e-9);
@@ -521,7 +533,14 @@ fn sync_follows_master_tempo_changes() {
         }),
     )
     .unwrap();
-    send(&mut h, Command::Sync { deck: 1, master: 0 });
+    send(
+        &mut h,
+        Command::Sync {
+            deck: 1,
+            master: 0,
+            max_range: None,
+        },
+    );
     send(
         &mut h,
         Command::SetTempo {
@@ -532,6 +551,129 @@ fn sync_follows_master_tempo_changes() {
     render_secs(&mut e, 0.1);
     // 64 BPM folds to half time of 128: ratio = 128*1.1/64 = 2.2 → folded to 1.1.
     assert!((h.snapshot().decks[1].tempo - 1.1).abs() < 1e-9);
+}
+
+#[test]
+fn sync_ratio_folds_octaves_and_respects_the_pitch_range() {
+    let close = |a: Option<f64>, b: f64| a.is_some_and(|a| (a - b).abs() < 1e-9);
+    // Council case: master 108 BPM, deck detected at 174 (double of ~87).
+    let raw = 108.0 / 174.0;
+    assert!(
+        close(sync_tempo_ratio(raw, None), raw * 2.0),
+        "unlimited folds to +24 %"
+    );
+    assert_eq!(sync_tempo_ratio(raw, Some(0.08)), None);
+    assert_eq!(sync_tempo_ratio(raw, Some(0.16)), None);
+    assert!(close(sync_tempo_ratio(raw, Some(0.5)), raw * 2.0));
+    // Doubled detection that fits once folded: 128 vs 66 → ×0.5 → 0.9697 (−3 %).
+    assert!(close(
+        sync_tempo_ratio(128.0 / 66.0, Some(0.08)),
+        64.0 / 66.0
+    ));
+    // Exactly half/double time → 1.0.
+    assert!(close(sync_tempo_ratio(2.0, Some(0.08)), 1.0));
+    assert!(close(sync_tempo_ratio(0.5, Some(0.08)), 1.0));
+    // Range edge is inclusive; outside is refused.
+    assert!(close(sync_tempo_ratio(1.08, Some(0.08)), 1.08));
+    assert_eq!(sync_tempo_ratio(1.081, Some(0.08)), None);
+    // Folding picks the octave closest to 1 (0.70 rather than 1.40).
+    assert!(close(sync_tempo_ratio(1.4, None), 0.7));
+    assert_eq!(sync_tempo_ratio(0.0, None), None);
+    assert_eq!(sync_tempo_ratio(f64::NAN, None), None);
+}
+
+fn two_click_decks(bpm_a: f64, bpm_b: f64) -> (EngineHandle, Engine) {
+    let (mut h, e) = create_engine(config());
+    for (deck, bpm) in [(0, bpm_a), (1, bpm_b)] {
+        h.load_deck(
+            deck,
+            Arc::new(click_track(SR, bpm, 0.0, 20.0)),
+            Some(BeatInfo {
+                bpm,
+                first_beat_secs: 0.0,
+            }),
+        )
+        .unwrap();
+    }
+    (h, e)
+}
+
+#[test]
+fn sync_out_of_pitch_range_is_refused() {
+    let (mut h, mut e) = two_click_decks(108.0, 174.0);
+    send(&mut h, Command::Play { deck: 0 });
+    send(
+        &mut h,
+        Command::Sync {
+            deck: 1,
+            master: 0,
+            max_range: Some(0.08),
+        },
+    );
+    render_secs(&mut e, 0.1);
+    let d = &h.snapshot().decks[1];
+    assert!((d.tempo - 1.0).abs() < 1e-12, "tempo {}", d.tempo);
+    assert_eq!(d.synced_to, None);
+}
+
+#[test]
+fn sync_within_range_folds_and_follows_clamped_to_the_range() {
+    // 128 vs 66: folds to half time (−3 %), inside ±8 %.
+    let (mut h, mut e) = two_click_decks(128.0, 66.0);
+    send(&mut h, Command::Play { deck: 0 });
+    send(
+        &mut h,
+        Command::Sync {
+            deck: 1,
+            master: 0,
+            max_range: Some(0.08),
+        },
+    );
+    render_secs(&mut e, 0.1);
+    let d = &h.snapshot().decks[1];
+    assert_eq!(d.synced_to, Some(0));
+    assert!((d.tempo - 64.0 / 66.0).abs() < 1e-9, "tempo {}", d.tempo);
+    assert!((d.effective_bpm.unwrap() - 64.0).abs() < 1e-9);
+
+    // Master speeds up 20 %: the follower keeps the fold and stops at +8 %.
+    send(
+        &mut h,
+        Command::SetTempo {
+            deck: 0,
+            ratio: 1.2,
+        },
+    );
+    render_secs(&mut e, 0.1);
+    let d = &h.snapshot().decks[1];
+    assert_eq!(d.synced_to, Some(0));
+    assert!((d.tempo - 1.08).abs() < 1e-9, "tempo {}", d.tempo);
+}
+
+#[test]
+fn a_track_that_played_out_reports_ended_and_play_restarts_it() {
+    for keylock in [false, true] {
+        let (mut h, mut e) = create_engine(config());
+        h.load_deck(0, Arc::new(tone(SR, 220.0, 1.0)), None)
+            .unwrap();
+        send(
+            &mut h,
+            Command::SetKeylock {
+                deck: 0,
+                on: keylock,
+            },
+        );
+        send(&mut h, Command::Play { deck: 0 });
+        render_secs(&mut e, 1.5);
+        let d = &h.snapshot().decks[0];
+        assert!(d.ended && !d.playing, "keylock {keylock}: {d:?}");
+        assert!((d.position_secs - d.duration_secs).abs() < 1e-6);
+
+        send(&mut h, Command::Play { deck: 0 });
+        render_secs(&mut e, 0.1);
+        let d = &h.snapshot().decks[0];
+        assert!(!d.ended && d.playing, "keylock {keylock}: {d:?}");
+        assert!(d.position_secs < 0.2, "restarted at {}", d.position_secs);
+    }
 }
 
 #[test]

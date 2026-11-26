@@ -47,6 +47,10 @@ pub(crate) struct Deck {
     hot_cues: [Option<f64>; HOT_CUES],
     loop_frames: Option<(f64, f64)>,
     pub(crate) synced_to: Option<usize>,
+    /// Octave fold chosen when SYNC engaged (tempo = master bpm / own bpm × fold).
+    pub(crate) sync_fold: f64,
+    /// Pitch range the SYNC link may use (`None`: unlimited).
+    pub(crate) sync_range: Option<f64>,
     pub(crate) ended: bool,
     stretch_in: Vec<f32>,
     stretch_out: Vec<f32>,
@@ -79,6 +83,8 @@ impl Deck {
             hot_cues: [None; HOT_CUES],
             loop_frames: None,
             synced_to: None,
+            sync_fold: 1.0,
+            sync_range: None,
             ended: false,
             stretch_in: vec![0.0; in_frames * 2],
             stretch_out: vec![0.0; max_block * 2],

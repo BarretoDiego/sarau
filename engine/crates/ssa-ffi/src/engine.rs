@@ -412,10 +412,25 @@ impl SsaEngine {
             Action::ScratchMove { deck, delta_secs } => {
                 self.scratch_move(deck, delta_secs).map(|()| 0)
             }
-            Action::SyncAuto { deck } => {
-                let master = self.shared.pick_sync_master(deck)?;
+            Action::Sync {
+                deck,
+                master,
+                max_range,
+            } => {
+                let master = match master {
+                    Some(m) => m,
+                    None => self.shared.pick_sync_master(deck)?,
+                };
+                self.shared.check_sync_range(deck, master, max_range)?;
                 self.shared
-                    .send_all(vec![Command::Sync { deck, master }], at_frame)
+                    .send_all(
+                        vec![Command::Sync {
+                            deck,
+                            master,
+                            max_range,
+                        }],
+                        at_frame,
+                    )
                     .map(|()| 0)
             }
             Action::Routing(r) => self.set_routing(r).map(|()| 0),
@@ -644,6 +659,34 @@ impl Shared {
                 "no other deck with a beatgrid to sync to",
             )
         })
+    }
+
+    /// Refuses a SYNC whose octave-folded tempo ratio would leave `1 ± max_range` (the engine
+    /// refuses it too, silently; this turns the refusal into an error message for the UI).
+    fn check_sync_range(
+        &self,
+        deck: usize,
+        master: usize,
+        max_range: Option<f64>,
+    ) -> FfiResult<()> {
+        let Some(range) = max_range else {
+            return Ok(());
+        };
+        let snap = lock(&self.handle).snapshot();
+        let (Some(d), Some(m)) = (snap.decks.get(deck), snap.decks.get(master)) else {
+            return Ok(());
+        };
+        let own = d.effective_bpm.map(|bpm| bpm / d.tempo.max(1e-9));
+        let (Some(own), Some(target)) = (own, m.effective_bpm) else {
+            return Ok(());
+        };
+        if ssa_core::sync_tempo_ratio(target / own, Some(range)).is_none() {
+            return Err(FfiError::invalid(format!(
+                "sync out of pitch range: {own:.1} BPM cannot reach {target:.1} BPM within ±{:.0} %",
+                range * 100.0
+            )));
+        }
+        Ok(())
     }
 
     pub(crate) fn next_job(&self) -> i32 {

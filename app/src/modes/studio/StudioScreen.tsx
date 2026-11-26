@@ -4,6 +4,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Canvas, Group, Line, Path, Rect, RoundedRect, Skia, vec } from '@shopify/react-native-skia';
 import { useAnimatedReaction, useDerivedValue, useFrameCallback, useSharedValue, type SharedValue } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
+import { useSharedTempo } from '../../config/settings';
+import { formatTempo } from '../../config/tempo';
 import { hashSeed, seededRandom } from '../../engine/demo-peaks';
 import { useRouter } from '../../nav/router';
 import { InstrumentTakeCard } from '../instruments/InstrumentsScreen';
@@ -24,7 +26,6 @@ type Clip = { start: number; length: number };
 type Track = { name: string; color: string; clips: Clip[]; kind: 'MIDI' | 'Áudio' };
 type Selection = { track: number; clip?: number };
 
-const BPM = 92;
 const INITIAL_LEVEL = 0.75;
 const LANE_HEIGHT = 50;
 const RULER_HEIGHT = 44;
@@ -55,6 +56,10 @@ export function StudioScreen() {
   const [importOpen, setImportOpen] = useState(false);
   const [imported, setImported] = useState<Record<number, LibraryTrack[]>>({});
   const playhead = useSharedValue(0);
+  // Andamento comum do Sarau (Ajustes; o mesmo de Pads, Instrumentos e Código).
+  const [bpm] = useSharedTempo();
+  const tempo = useSharedValue(bpm);
+  useEffect(() => { tempo.value = bpm; }, [tempo, bpm]);
   const selectedTrack = TRACKS[selection.track];
   const selectedClip = selection.clip === undefined ? null : selectedTrack.clips[selection.clip];
   const selectedDetail = selectedClip
@@ -62,7 +67,7 @@ export function StudioScreen() {
     : `${selectedTrack.clips.length} clipes`;
   const tick = useFrameCallback(frame => {
     const dt = Math.min(64, frame.timeSincePreviousFrame ?? 0) / 1000;
-    playhead.value = (playhead.value + dt * BPM / 60) % PREVIEW_BEATS;
+    playhead.value = (playhead.value + dt * tempo.value / 60) % PREVIEW_BEATS;
   }, false);
 
   useEffect(() => {
@@ -105,7 +110,7 @@ export function StudioScreen() {
 
   return (
     <Screen palette={palette} glowHeight={210}>
-      <TopBar title="Estúdio" subtitle={short ? `Projeto de exemplo · ${BPM} BPM · 4/4` : 'Projeto de exemplo'} compact={short} right={
+      <TopBar title="Estúdio" subtitle={short ? `Projeto de exemplo · ${formatTempo(bpm)} · 4/4` : 'Projeto de exemplo'} compact={short} right={
         <View style={styles.controls}>
           {short ? <PositionReadout position={playhead} /> : null}
           <RecordButton label="estudio" compact={short} />
@@ -122,7 +127,7 @@ export function StudioScreen() {
         { paddingLeft: insets.left + 10, paddingRight: insets.right + 10, paddingBottom: insets.bottom + 14 }]}>
         {!short ? <View style={[styles.transport, { backgroundColor: theme.surface, borderColor: theme.border }]}>
           <PositionReadout position={playhead} />
-          <Text style={[styles.tempo, { color: theme.ink }]}>{BPM} BPM</Text>
+          <Text style={[styles.tempo, { color: theme.ink }]}>{formatTempo(bpm)}</Text>
           <Text style={[styles.meta, { color: theme.muted }]}>4/4</Text>
           <Text style={[styles.previewLabel, { color: theme.muted }]}>Prévia sem áudio</Text>
         </View> : null}
@@ -183,7 +188,7 @@ function PreviewMixer({ levels, selected, onLevelChange }: {
     <View style={styles.channelList}>
       <Text style={[styles.mixerCaption, { color: theme.muted }]}>Níveis visuais dos clipes</Text>
       {TRACKS.map((track, index) => {
-        const percent = `${Math.round(levels[index] * 100)}%`;
+        const percent = `${Math.round(levels[index] * 100)} %`;
         return (
           <View key={track.name} style={[styles.channel, { borderColor: theme.border }]}>
             <View style={styles.channelLabel}>

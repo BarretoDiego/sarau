@@ -290,11 +290,17 @@ pub enum Command {
         beats: f64,
     },
     /// Matches tempo and beat phase to `master`, and keeps following its tempo.
+    ///
+    /// The tempo ratio is folded by octaves (half/double time) to the one closest to 1. With
+    /// `max_range` (e.g. `0.08` for the ±8 % pitch fader) the sync is refused when even the folded
+    /// ratio falls outside `1 ± max_range`, and the following tempo is clamped to it.
     Sync {
         /// Deck to adjust.
         deck: DeckId,
         /// Deck to follow.
         master: DeckId,
+        /// Pitch range the synced deck may use (`None`: unlimited).
+        max_range: Option<f64>,
     },
     /// Channel trim (linear).
     SetTrim {

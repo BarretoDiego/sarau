@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, useColorScheme, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSettings } from '../../config/settings';
 import { useEngine, useEngineState, useMasterVu } from '../../engine';
-import type { DeckIndex } from '../../engine/types';
+import type { DeckIndex, TrackSource } from '../../engine/types';
 import { useLibrary } from '../../library/provider';
 import type { LibraryTrack } from '../../library/types';
 import { useRouter } from '../../nav/router';
@@ -12,7 +12,7 @@ import { RecordButton } from '../../ui/record-button';
 import { usePaletteFor } from '../../ui/cover';
 import { SarauIcon } from '../../ui/icons';
 import { useFormFactor } from '../../ui/layout';
-import { LibraryPanel, type PickTarget } from '../../ui/library-panel';
+import { LibraryPanel, LibrarySheet, type PickTarget } from '../../ui/library-panel';
 import { blendPalettes, mixHex } from '../../ui/palette-blend';
 import { DemoBadge, Screen } from '../../ui/screen';
 import { Sheet } from '../../ui/sheet';
@@ -21,15 +21,19 @@ import type { ArtworkPalette } from '../../vendor/vitrola/artwork-palette';
 import { GlassSurface } from '../../vendor/vitrola/glass';
 import { hapticSelection } from '../../vendor/vitrola/haptics';
 import { usePalette } from '../../vendor/vitrola/primitives';
+import { formatDb } from '../../ui/format';
 import {
-  ChannelFader, DeckHeader, DeckKeylock, DeckMonitor, DeckOverview, DeckPlatter, DeckTransport, DeckWaveform, HotCues, LoopControls, PitchFader,
-  useDjFaderOptions,
+  ChannelFader, CompactHotCues, DECK_NAMES, DeckHeader, DeckKeylock, DeckMonitor, DeckOverview, DeckPlatter, DeckTransport, DeckWaveform, HotCues,
+  LoopControls, PitchFader, useDjFaderOptions,
 } from './deck-parts';
 import { DjSliderSettings } from './dj-slider-settings';
 import { useMixerState, type MixerState } from './mixer-state';
 
 type DeckPalettes = [ArtworkPalette, ArtworkPalette];
 type ActiveDeck = 0 | 1;
+type ToolsPanel = 'eq' | 'cues' | 'loops' | 'pitch' | 'mix';
+/** Onde a folha "Controles" abre (ex.: o "Mais" dos hot cues abre em Cues do deck certo). */
+type ToolsTarget = { deck: ActiveDeck; panel: ToolsPanel };
 
 /**
  * Modo DJ (dj.md §6): dois decks + mixer. Cada deck pega a paleta da própria capa e o fundo ambiente
@@ -49,6 +53,9 @@ export function DjScreen() {
   const [libraryOpen, setLibraryOpen] = useState(!phone);
   const [loadTarget, setLoadTarget] = useState<ActiveDeck | null>(null);
   const [controlsOpen, setControlsOpen] = useState(false);
+  const [toolsTarget, setToolsTarget] = useState<ToolsTarget & { opened: number }>({ deck: 0, panel: 'eq', opened: 0 });
+  // Último pedido de cada deck, para "Tentar de novo" quando a carga falha.
+  const lastSources = useRef<(TrackSource | undefined)[]>([]);
   const [loopSizes, setLoopSizes] = useState<[number, number]>([4, 4]);
   const setLoopSize = useCallback((deck: ActiveDeck, size: number) => {
     setLoopSizes(([a, b]) => deck === 0 ? [size, b] : [a, size]);
@@ -82,9 +89,15 @@ export function DjScreen() {
   }, [route]);
 
   const load = useCallback((track: LibraryTrack, deck: DeckIndex) => {
-    engine.loadTrack(deck, library.trackSource(track));
+    const source = library.trackSource(track);
+    lastSources.current[deck] = source;
+    engine.loadTrack(deck, source);
     hapticSelection();
   }, [engine, library]);
+  const retry = useCallback((deck: ActiveDeck) => {
+    const source = lastSources.current[deck];
+    if (source) engine.loadTrack(deck, source);
+  }, [engine]);
 
   // Primeira visita no demo: carrega duas faixas para a tela não nascer vazia.
   useEffect(() => {
@@ -121,9 +134,10 @@ export function DjScreen() {
     setLoadTarget(deck ?? null);
     setLibraryOpen(true);
   }, []);
-  const props = {
-    palettes, mixer, openLibrary, openControls: () => {
+  const props: LayoutProps = {
+    palettes, mixer, openLibrary, retry, openControls: (target?: ToolsTarget) => {
       if (phone) setLibraryOpen(false);
+      setToolsTarget(current => ({ ...(target ?? current), opened: current.opened + 1 }));
       setControlsOpen(true);
     }, width, height,
   };
@@ -137,20 +151,28 @@ export function DjScreen() {
               closeLibrary={() => setLibraryOpen(false)} libraryTitle={libraryTitle}
               library={<LibraryPanel mode="dj" targets={visibleTargets} onPick={onPick} />} />}
       {route === 'dj' && phone ? (
-        <Sheet visible={libraryOpen} onClose={() => setLibraryOpen(false)} title={libraryTitle} heightRatio={formFactor === 'phone-landscape' ? 0.88 : 0.66}>
+        <LibrarySheet visible={libraryOpen} onClose={() => setLibraryOpen(false)} title={libraryTitle}>
           <LibraryPanel mode="dj" targets={visibleTargets} onPick={onPick} compact={formFactor === 'phone-landscape'} />
-        </Sheet>
+        </LibrarySheet>
       ) : null}
       {route === 'dj' ? (
         <Sheet visible={controlsOpen} onClose={() => setControlsOpen(false)} title="Controles dos decks" heightRatio={formFactor === 'phone-landscape' ? 0.92 : 0.70}>
-          <DjTools mixer={mixer} palettes={palettes} wide={wideTools} loopSizes={loopSizes} onLoopSizeChange={setLoopSize} />
+          <DjTools key={toolsTarget.opened} initial={toolsTarget} mixer={mixer} palettes={palettes} wide={wideTools} loopSizes={loopSizes} onLoopSizeChange={setLoopSize} />
         </Sheet>
       ) : null}
     </Screen>
   );
 }
 
-type LayoutProps = { palettes: DeckPalettes; mixer: MixerState; openLibrary: (deck?: ActiveDeck) => void; openControls: () => void; width: number; height: number };
+type LayoutProps = {
+  palettes: DeckPalettes;
+  mixer: MixerState;
+  openLibrary: (deck?: ActiveDeck) => void;
+  openControls: (target?: ToolsTarget) => void;
+  retry: (deck: ActiveDeck) => void;
+  width: number;
+  height: number;
+};
 
 function DjTopBar({ openLibrary, controls, compact }: { openLibrary: () => void; controls?: React.ReactNode; compact?: boolean }) {
   const theme = usePalette();
@@ -184,25 +206,25 @@ function XrunBadge({ compact }: { compact?: boolean }) {
   ) : null;
 }
 
-function Crossfader({ mixer, palettes, length }: { mixer: MixerState; palettes: DeckPalettes; length?: number }) {
+function Crossfader({ mixer, palettes, length, fill }: { mixer: MixerState; palettes: DeckPalettes; length?: number; fill?: boolean }) {
   const theme = usePalette();
   const faderOptions = useDjFaderOptions(0.05);
   return (
-    <View style={styles.crossfader}>
-      <Text style={[styles.xfLabel, { color: palettes[0].accent }]}>A</Text>
+    <View style={[styles.crossfader, fill && styles.flex1]}>
+      <Text style={[styles.xfLabel, { color: palettes[0].accent }]} maxFontSizeMultiplier={1.3}>A</Text>
       <View style={length ? undefined : styles.flex1}>
         <Fader label="Crossfader" orientation="horizontal" value={mixer.crossfader} min={-1} max={1} center length={length} onChange={mixer.setCrossfader}
           {...faderOptions}
           valueText={Math.abs(mixer.crossfader) < 0.03 ? 'centro' : mixer.crossfader < 0 ? `${Math.round(-mixer.crossfader * 100)} % para A` : `${Math.round(mixer.crossfader * 100)} % para B`}
           color={theme.ink} />
       </View>
-      <Text style={[styles.xfLabel, { color: palettes[1].accent }]}>B</Text>
+      <Text style={[styles.xfLabel, { color: palettes[1].accent }]} maxFontSizeMultiplier={1.3}>B</Text>
     </View>
   );
 }
 
 /** Keeps both decks and the mix visible on short, wide phone screens. */
-function PhoneLandscape({ palettes, mixer, openLibrary, openControls, width, height }: LayoutProps) {
+function PhoneLandscape({ palettes, mixer, openLibrary, openControls, retry, width, height }: LayoutProps) {
   const insets = useSafeAreaInsets();
   const { settings } = useSettings();
   const { back } = useRouter();
@@ -211,9 +233,14 @@ function PhoneLandscape({ palettes, mixer, openLibrary, openControls, width, hei
   const usableH = height - Math.max(insets.top, 5) - Math.max(insets.bottom, 5);
   const consoleHeight = Math.max(305, usableH);
   const waveHeight = Math.max(30, Math.min(48, consoleHeight * 0.103));
-  const platter = Math.max(72, Math.min(194, Math.floor(consoleHeight - waveHeight - 158), Math.floor((usableW - 170) * 0.32)));
-  const iconsOnly = usableW < 750;
   const roomForPitch = usableW >= 530;
+  // Hot cues 2×2 ao lado do prato (#9): cabem quando sobra largura para um prato de ≥ 104 dp.
+  const platterBesideCues = Math.floor(usableW / 2 - 6 - (roomForPitch ? 56 : 0) - 60 - 104 - 24);
+  const showCues = platterBesideCues >= 104;
+  const platter = Math.max(72, Math.min(194, Math.floor(consoleHeight - waveHeight - 158), Math.floor((usableW - 170) * 0.32),
+    showCues ? platterBesideCues : Infinity));
+  // Rodapé só com ícones abaixo de ~1000 dp: o crossfader ocupa o resto, com A e B sempre visíveis (#10).
+  const iconsOnly = usableW < 1000;
   const surface = { backgroundColor: theme.surface, borderColor: theme.border };
 
   return (
@@ -224,7 +251,7 @@ function PhoneLandscape({ palettes, mixer, openLibrary, openControls, width, hei
         <View style={[styles.displayStrip, { borderBottomColor: theme.border }]}>
           {([0, 1] as const).map(deck => (
             <View key={deck} style={styles.deckDisplay}>
-              <DeckHeader deck={deck} palette={palettes[deck]} compact={usableW < 560} onLoad={() => openLibrary(deck)} />
+              <DeckHeader deck={deck} palette={palettes[deck]} compact={usableW < 560} onLoad={() => openLibrary(deck)} onRetry={() => retry(deck)} />
               <DeckWaveform deck={deck} palette={palettes[deck]} height={waveHeight} />
             </View>
           ))}
@@ -237,19 +264,20 @@ function PhoneLandscape({ palettes, mixer, openLibrary, openControls, width, hei
                 <DeckPlatter deck={deck} palette={palettes[deck]} size={platter} />
                 <DeckTransport deck={deck} palette={palettes[deck]} compact />
               </View>
+              {showCues ? <CompactHotCues deck={deck} palette={palettes[deck]} layout="grid" onMore={() => openControls({ deck, panel: 'cues' })} /> : null}
               <ChannelFader deck={deck} mixer={mixer} palette={palettes[deck]} length={Math.min(110, platter * 0.72)} />
             </View>
           ))}
         </View>
         <View style={[styles.consoleFoot, { borderTopColor: theme.border }]}>
-          <View style={styles.footerLeading}>
+          <View style={[styles.footerSide, { minWidth: iconsOnly ? 156 : 0 }]}>
             <ControlButton label="Voltar aos modos" icon="back" onPress={back} />
             <MasterMeter labelled={!iconsOnly} />
             <XrunBadge compact={iconsOnly} />
           </View>
-          <Crossfader mixer={mixer} palettes={palettes} length={Math.min(314, usableW * (iconsOnly ? 0.43 : 0.34))} />
-          <View style={styles.footerTrailing}>
-            <ToolsButton onPress={openControls} iconOnly={iconsOnly} />
+          <Crossfader mixer={mixer} palettes={palettes} fill />
+          <View style={[styles.footerSide, styles.footerSideEnd, { minWidth: iconsOnly ? 156 : 0 }]}>
+            <ToolsButton onPress={() => openControls()} iconOnly={iconsOnly} />
             <RecordButton label="dj" compact={iconsOnly} />
             <ControlButton label="Abrir biblioteca" icon="library" text={iconsOnly ? undefined : 'Biblioteca'} onPress={openLibrary} />
           </View>
@@ -270,7 +298,7 @@ function MasterMeter({ labelled }: { labelled?: boolean }) {
   );
 }
 
-function PhonePortrait({ palettes, mixer, openLibrary, openControls, width }: LayoutProps) {
+function PhonePortrait({ palettes, mixer, openLibrary, openControls, retry, width }: LayoutProps) {
   const insets = useSafeAreaInsets();
   const theme = usePalette();
   const availableWidth = width - insets.left - insets.right;
@@ -280,11 +308,11 @@ function PhonePortrait({ palettes, mixer, openLibrary, openControls, width }: La
   return (
     <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={[styles.portrait,
       { paddingTop: insets.top + 5, paddingBottom: insets.bottom + 12, paddingLeft: insets.left + 10, paddingRight: insets.right + 10 }]}>
-      <DjTopBar openLibrary={openLibrary} compact={compactTop} controls={<ToolsButton onPress={openControls} iconOnly />} />
+      <DjTopBar openLibrary={openLibrary} compact={compactTop} controls={<ToolsButton onPress={() => openControls()} iconOnly />} />
       <View style={[styles.portraitInstrument, surface]}>
         {([0, 1] as const).map(deck => (
           <View key={deck} style={[styles.portraitDeck, deck === 1 && [styles.deckDivider, { borderLeftColor: theme.border }]]}>
-            <DeckHeader deck={deck} palette={palettes[deck]} compact onLoad={() => openLibrary(deck)} />
+            <DeckHeader deck={deck} palette={palettes[deck]} compact onLoad={() => openLibrary(deck)} onRetry={() => retry(deck)} />
             <DeckWaveform deck={deck} palette={palettes[deck]} height={46} pxPerSec={44} />
             <View style={styles.deckCol}>
               <DeckPlatter deck={deck} palette={palettes[deck]} size={platter} />
@@ -297,6 +325,15 @@ function PhonePortrait({ palettes, mixer, openLibrary, openControls, width }: La
         <Crossfader mixer={mixer} palettes={palettes} />
         <ChannelVolumes mixer={mixer} palettes={palettes} />
       </View>
+      <View style={[styles.panel, surface]}>
+        <Text style={[styles.toolsLabel, { color: theme.ink }]} accessibilityRole="header">Hot cues</Text>
+        {([0, 1] as const).map(deck => (
+          <View key={deck} style={styles.cueStrip}>
+            <Text style={[styles.xfLabel, styles.cueStripLabel, { color: palettes[deck].accent }]} maxFontSizeMultiplier={1.3}>{DECK_NAMES[deck]}</Text>
+            <CompactHotCues deck={deck} palette={palettes[deck]} onMore={() => openControls({ deck, panel: 'cues' })} />
+          </View>
+        ))}
+      </View>
     </ScrollView>
   );
 }
@@ -307,7 +344,7 @@ function ChannelVolumes({ mixer, palettes }: { mixer: MixerState; palettes: Deck
       {([0, 1] as const).map(deck => (
         <View key={deck} style={styles.flex1}>
           <DjSlider label={deck === 0 ? 'Volume A' : 'Volume B'} value={mixer.fader[deck]} min={0} max={1} step={0.05}
-            readout={`${Math.round(mixer.fader[deck] * 100)}%`} accent={palettes[deck].accent}
+            readout={`${Math.round(mixer.fader[deck] * 100)} %`} accent={palettes[deck].accent}
             onChange={value => mixer.setFader(deck, value)} />
         </View>
       ))}
@@ -324,7 +361,8 @@ function CrossfaderCurves({ mixer }: { mixer: MixerState }) {
     options={[{ id: 'smooth', label: 'Suave' }, { id: 'linear', label: 'Linear' }, { id: 'scratch', label: 'Scratch' }]} />;
 }
 
-function DjTools({ mixer, palettes, wide, loopSizes, onLoopSizeChange }: {
+function DjTools({ initial, mixer, palettes, wide, loopSizes, onLoopSizeChange }: {
+  initial: ToolsTarget;
   mixer: MixerState;
   palettes: DeckPalettes;
   wide: boolean;
@@ -333,12 +371,12 @@ function DjTools({ mixer, palettes, wide, loopSizes, onLoopSizeChange }: {
 }) {
   const { settings } = useSettings();
   const theme = usePalette();
-  const [deck, setDeck] = useState<'a' | 'b'>('a');
-  const [panel, setPanel] = useState<'eq' | 'cues' | 'loops' | 'pitch' | 'mix'>('eq');
+  const [deck, setDeck] = useState<'a' | 'b'>(initial.deck === 0 ? 'a' : 'b');
+  const [panel, setPanel] = useState<ToolsPanel>(initial.panel);
   const channel = deck === 'a' ? 0 : 1;
   const palette = palettes[channel];
   const filter = mixer.filter[channel];
-  const readout = Math.abs(filter) < 0.03 ? 'Desligado' : `${Math.round(Math.abs(filter) * 100)}% ${filter < 0 ? 'passa-baixa' : 'passa-alta'}`;
+  const readout = Math.abs(filter) < 0.03 ? 'Desligado' : `${Math.round(Math.abs(filter) * 100)} % ${filter < 0 ? 'passa-baixa' : 'passa-alta'}`;
 
   return (
     <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.tools}>
@@ -358,7 +396,7 @@ function DjTools({ mixer, palettes, wide, loopSizes, onLoopSizeChange }: {
             const value = mixer.eq[channel][band];
             return <View key={label} style={wide ? styles.sliderCell : undefined}>
               <DjSlider label={label} value={value} min={0} max={2} step={0.05} center accent={palette.accent}
-                readout={value <= 0.02 ? 'Cortado' : `${(20 * Math.log10(value)).toFixed(1)} dB`}
+                readout={value <= 0.02 ? 'Cortado' : formatDb(20 * Math.log10(value))}
                 onChange={next => mixer.setEq(channel, band as 0 | 1 | 2, next)} />
             </View>;
           })}
@@ -407,7 +445,7 @@ function DjSlider({ label, value, readout, min, max, step, center, accent, onCha
 }
 
 /** The console scrolls independently of the docked library on short tablet windows. */
-function Tablet({ palettes, mixer, width, height, portrait, openLibrary, openControls, libraryOpen, closeLibrary, libraryTitle, library }: LayoutProps & {
+function Tablet({ palettes, mixer, width, height, portrait, openLibrary, openControls, retry, libraryOpen, closeLibrary, libraryTitle, library }: LayoutProps & {
   portrait: boolean;
   libraryOpen: boolean;
   closeLibrary: () => void;
@@ -434,12 +472,12 @@ function Tablet({ palettes, mixer, width, height, portrait, openLibrary, openCon
           <View style={[styles.displayStrip, { borderBottomColor: theme.border }]}>
             {([0, 1] as const).map(deck => (
               <View key={deck} style={styles.deckDisplay}>
-                <DeckHeader deck={deck} palette={palettes[deck]} compact={usableW < 760} onLoad={() => openLibrary(deck)} />
+                <DeckHeader deck={deck} palette={palettes[deck]} compact={usableW < 760} onLoad={() => openLibrary(deck)} onRetry={() => retry(deck)} />
               </View>
             ))}
           </View>
           <View style={[styles.tabletDecks, portrait && styles.tabletDecksPortrait]}>
-            {portrait ? null : <TabletJog deck={0} palette={palettes[0]} size={jog} range={settings.pitchRange} />}
+            {portrait ? null : <TabletJog deck={0} palette={palettes[0]} size={jog} range={settings.pitchRange} onMoreCues={() => openControls({ deck: 0, panel: 'cues' })} />}
             <View style={styles.tabletWaves}>
               {([0, 1] as const).map(deck => (
                 <View key={deck} style={styles.wavePreviews}>
@@ -450,10 +488,10 @@ function Tablet({ palettes, mixer, width, height, portrait, openLibrary, openCon
             </View>
             {portrait ? (
               <View style={styles.portraitDecks}>
-                <TabletJog deck={0} palette={palettes[0]} size={jog} range={settings.pitchRange} />
-                <TabletJog deck={1} palette={palettes[1]} size={jog} range={settings.pitchRange} />
+                <TabletJog deck={0} palette={palettes[0]} size={jog} range={settings.pitchRange} onMoreCues={() => openControls({ deck: 0, panel: 'cues' })} />
+                <TabletJog deck={1} palette={palettes[1]} size={jog} range={settings.pitchRange} onMoreCues={() => openControls({ deck: 1, panel: 'cues' })} />
               </View>
-            ) : <TabletJog deck={1} palette={palettes[1]} size={jog} range={settings.pitchRange} />}
+            ) : <TabletJog deck={1} palette={palettes[1]} size={jog} range={settings.pitchRange} onMoreCues={() => openControls({ deck: 1, panel: 'cues' })} />}
           </View>
         </View>
         <View style={[styles.panel, surface]}>
@@ -483,7 +521,7 @@ function Tablet({ palettes, mixer, width, height, portrait, openLibrary, openCon
         <Crossfader mixer={mixer} palettes={palettes} length={Math.min(330, usableW * 0.38)} />
         <View style={styles.footerTrailing}>
           <RecordButton label="dj" compact={usableW < 735} />
-          <ToolsButton onPress={openControls} iconOnly={usableW < 735} />
+          <ToolsButton onPress={() => openControls()} iconOnly={usableW < 735} />
           <ControlButton label={libraryOpen ? 'Fechar biblioteca' : 'Abrir biblioteca'} icon="library"
             text={usableW >= 735 ? 'Biblioteca' : undefined} active={libraryOpen}
             onPress={libraryOpen ? closeLibrary : () => openLibrary()} />
@@ -493,7 +531,7 @@ function Tablet({ palettes, mixer, width, height, portrait, openLibrary, openCon
   );
 }
 
-function TabletJog({ deck, palette, size, range }: { deck: ActiveDeck; palette: ArtworkPalette; size: number; range: number }) {
+function TabletJog({ deck, palette, size, range, onMoreCues }: { deck: ActiveDeck; palette: ArtworkPalette; size: number; range: number; onMoreCues: () => void }) {
   return (
     <View style={[styles.jog, deck === 0 && styles.reverse]}>
       <View style={styles.deckCol}>
@@ -501,6 +539,7 @@ function TabletJog({ deck, palette, size, range }: { deck: ActiveDeck; palette: 
         <DeckTransport deck={deck} palette={palette} compact />
       </View>
       <PitchFader deck={deck} range={range} length={size} color={palette.accent} />
+      <CompactHotCues deck={deck} palette={palette} layout="grid" onMore={onMoreCues} />
     </View>
   );
 }
@@ -522,6 +561,10 @@ const styles = StyleSheet.create({
   deckDivider: { borderLeftWidth: StyleSheet.hairlineWidth },
   consoleFoot: { minHeight: 49, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 5, borderTopWidth: StyleSheet.hairlineWidth },
   footerLeading: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 7 },
+  footerSide: { flexShrink: 0, flexDirection: 'row', alignItems: 'center', gap: 5 },
+  footerSideEnd: { justifyContent: 'flex-end' },
+  cueStrip: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  cueStripLabel: { width: 14, textAlign: 'center' },
   footerTrailing: { flex: 1, minWidth: 0, flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 5 },
   reverse: { flexDirection: 'row-reverse' },
   portrait: { gap: 9 },

@@ -150,3 +150,39 @@ test('subscribe delivers the current snapshot immediately and unsubscribes', () 
   assert.equal(calls, 2);
   e.dispose();
 });
+
+test('play after the end restarts the track (council #32)', () => {
+  const e = engine();
+  e.loadTrack(0, track('end', 120, 0.5));
+  e.play(0);
+  e.tick(0.25); e.tick(0.25); e.tick(0.25);
+  assert.equal(e.getSnapshot().decks[0].ended, true);
+  e.play(0);
+  const d = e.getSnapshot().decks[0];
+  assert.equal(d.ended, false);
+  assert.equal(d.positionSecs, 0);
+  assert.equal(d.playing, true);
+});
+
+test('sync respects the pitch range and reports the link (council #2)', () => {
+  const e = engine();
+  e.loadTrack(0, track('a', 108));
+  e.loadTrack(1, track('b', 174));
+  e.play(0);
+  e.sync(1, 0.08);
+  assert.equal(e.getSnapshot().decks[1].tempoRatio, 1);
+  assert.equal(e.getSnapshot().decks[1].synced, false);
+  e.sync(1, 0.5);
+  assert.ok(Math.abs(e.getSnapshot().decks[1].tempoRatio - 216 / 174) < 1e-9);
+  assert.equal(e.getSnapshot().decks[1].synced, true);
+  e.setTempo(1, 1);
+  assert.equal(e.getSnapshot().decks[1].synced, false);
+
+  // Folded link follows the master and stops at the range.
+  e.loadTrack(1, track('c', 55));
+  e.sync(1, 0.08);
+  assert.ok(Math.abs(e.getSnapshot().decks[1].tempoRatio - 54 / 55) < 1e-9);
+  e.setTempo(0, 1.2);
+  e.tick(0.01);
+  assert.ok(Math.abs(e.getSnapshot().decks[1].tempoRatio - 1.08) < 1e-9);
+});

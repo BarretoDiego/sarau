@@ -1,6 +1,6 @@
 [package]
 name = "ssa-media"
-description = "Decoding (FLAC/WAV/MP3/Ogg) into ssa_dsp::AudioBuffer, plus WAV writing for renders."
+description = "Decoding (FLAC/WAV/MP3/Ogg/AIFF/CAF/MP4 with AAC or ALAC) into ssa_dsp::AudioBuffer, plus WAV writing for renders."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

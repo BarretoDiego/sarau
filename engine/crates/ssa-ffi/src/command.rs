@@ -380,9 +380,12 @@ pub(crate) enum JsonCommand {
         beats: f64,
     },
     /// `master` omitted: the other deck that is playing (else loaded) is followed.
+    /// `maxRange` (fraction, e.g. 0.08): refuse a sync that would need more pitch than that.
     Sync {
         deck: usize,
         master: Option<usize>,
+        #[serde(default)]
+        max_range: Option<f64>,
     },
     UnloadDeck {
         deck: usize,
@@ -591,9 +594,12 @@ pub(crate) enum Action {
         deck: usize,
         delta_secs: f64,
     },
-    /// `sync` without an explicit master.
-    SyncAuto {
+    /// `sync`: resolves the master (when omitted) and checks the pitch range against the
+    /// current snapshot, so a refusal reaches the caller as an error.
+    Sync {
         deck: usize,
+        master: Option<usize>,
+        max_range: Option<f64>,
     },
     /// Output routing change (control level, not an engine command).
     Routing(CueRouting),
@@ -791,16 +797,29 @@ impl JsonCommand {
                 deck: deck_ok(deck)?,
                 beats: finite64(beats, "beats")?,
             }),
-            Self::Sync { deck, master } => {
+            Self::Sync {
+                deck,
+                master,
+                max_range,
+            } => {
                 let deck = deck_ok(deck)?;
-                match master {
-                    Some(m) if m == deck => Err(FfiError::invalid("a deck cannot sync to itself")),
-                    Some(m) => one(Command::Sync {
-                        deck,
-                        master: deck_ok(m)?,
-                    }),
-                    None => Ok(Action::SyncAuto { deck }),
-                }
+                let max_range = match max_range {
+                    Some(r) if r.is_finite() && r > 0.0 && r <= 4.0 => Some(r),
+                    Some(_) => return Err(FfiError::invalid("maxRange must be in (0, 4]")),
+                    None => None,
+                };
+                let master = match master {
+                    Some(m) if m == deck => {
+                        return Err(FfiError::invalid("a deck cannot sync to itself"));
+                    }
+                    Some(m) => Some(deck_ok(m)?),
+                    None => None,
+                };
+                Ok(Action::Sync {
+                    deck,
+                    master,
+                    max_range,
+                })
             }
             Self::UnloadDeck { deck } => one(Command::UnloadDeck {
                 deck: deck_ok(deck)?,
