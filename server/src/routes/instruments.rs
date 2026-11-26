@@ -14,8 +14,9 @@ use crate::auth::Device;
 use crate::catalog::visibility_clause;
 use crate::error::{json_response, ApiError, ApiResult};
 use crate::instruments::{
-    decode_text, family, license_label, resolve_sfz, PackFile, PackIndex, Resolved,
+    decode_text, family, fingerprint, license_label, resolve_sfz, PackFile, PackIndex, Resolved,
 };
+use crate::sfz;
 use crate::state::{AppState, SharedState};
 use crate::util::extension_of;
 
@@ -37,6 +38,11 @@ struct InstrumentRow {
 impl InstrumentRow {
     fn family(&self) -> &'static str {
         family(&self.pack_name, &self.name, &self.tags)
+    }
+
+    /// Changes whenever the resolved zones may change (`docs/instrument-zones.md` §1).
+    fn fingerprint(&self) -> String {
+        fingerprint(&self.sha256, &self.pack_fingerprint, self.family())
     }
 
     fn is_sfz(&self) -> bool {
@@ -105,6 +111,17 @@ fn pack_files(conn: &Connection, pack_id: &str) -> rusqlite::Result<Vec<PackFile
     rows
 }
 
+/// Reads at most [`sfz::MAX_SFZ_BYTES`] + 1 bytes: a larger file is never loaded whole, and the
+/// parser rejects the oversized text with a warning.
+fn read_limited(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(sfz::MAX_SFZ_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 /// Resolves (or fetches from cache) one SFZ instrument. Blocking.
 fn resolve_row(state: &AppState, row: &InstrumentRow) -> ApiResult<Arc<Resolved>> {
     let key = (
@@ -118,7 +135,7 @@ fn resolve_row(state: &AppState, row: &InstrumentRow) -> ApiResult<Arc<Resolved>
     let pack_id = row.pack_id.clone();
     let files = state.db.blocking(move |c| Ok(pack_files(c, &pack_id)?))?;
     let index = PackIndex::new(files);
-    let text = match std::fs::read(state.blobs.path(&row.sha256)) {
+    let text = match read_limited(&state.blobs.path(&row.sha256)) {
         Ok(bytes) => decode_text(&bytes),
         Err(e) => {
             tracing::warn!(item = %row.item_id, error = %e, "instrument blob unreadable");
@@ -127,7 +144,7 @@ fn resolve_row(state: &AppState, row: &InstrumentRow) -> ApiResult<Arc<Resolved>
     };
     let read = |sha: &str| -> Option<Vec<u8>> {
         crate::util::is_sha256_hex(sha)
-            .then(|| std::fs::read(state.blobs.path(sha)).ok())
+            .then(|| read_limited(&state.blobs.path(sha)).ok())
             .flatten()
     };
     let resolved = Arc::new(resolve_sfz(&row.path, &text, &index, &read));
@@ -148,6 +165,7 @@ fn summary_json(row: &InstrumentRow, r: &Resolved) -> Value {
         "velocityLayers": r.velocity_layers(),
         "license": license_label(&row.license),
         "attribution": row.attribution,
+        "fingerprint": row.fingerprint(),
     })
 }
 
@@ -211,6 +229,7 @@ pub async fn item_instrument(
             "name": row.name,
             "family": family,
             "packId": row.pack_id,
+            "fingerprint": row.fingerprint(),
             "zones": resolved.zones.iter().map(|z| z.to_json(drums)).collect::<Vec<_>>(),
             "warnings": resolved.warnings,
         }))

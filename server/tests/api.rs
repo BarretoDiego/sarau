@@ -1029,6 +1029,70 @@ async fn instruments_should_resolve_sfz_zones_from_an_imported_pack() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn instrument_fingerprint_should_change_when_the_pack_changes() {
+    let h = harness().await;
+    let (token, _) = h.pair("Mac").await;
+    let a = tone(440.0, 0.2);
+    let sfz =
+        b"<region> sample=a.wav lokey=0 hikey=127 pitch_keycenter=a4\n<region> sample=b.wav key=20";
+    let report = import_zip(
+        &h,
+        &token,
+        &[("Piano/p.sfz", sfz), ("Piano/a.wav", &a)],
+        &[("pack", "Piano Fingerprint"), ("license", "cc0")],
+    )
+    .await;
+    let inst_id = item_id_for(&report, "Piano/p.sfz");
+    let fingerprints = || async {
+        let list = h
+            .call(Method::GET, "/v1/instruments", Some(&token), None)
+            .await
+            .json();
+        let item = h
+            .call(
+                Method::GET,
+                &format!("/v1/items/{inst_id}/instrument"),
+                Some(&token),
+                None,
+            )
+            .await
+            .json();
+        let listed = list["instruments"][0]["fingerprint"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{list}"))
+            .to_string();
+        let zones = item["fingerprint"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{item}"))
+            .to_string();
+        assert_eq!(listed, zones, "both endpoints agree");
+        (zones, item["zones"].as_array().map_or(0, Vec::len))
+    };
+    let (first, zones) = fingerprints().await;
+    assert_eq!(first.len(), 64);
+    assert!(first.chars().all(|c| c.is_ascii_hexdigit()));
+    assert_eq!(zones, 1);
+    assert_eq!(
+        fingerprints().await.0,
+        first,
+        "stable while nothing changes"
+    );
+
+    // A sample the SFZ was missing arrives in the same pack: new zones, new fingerprint.
+    let b = tone(220.0, 0.2);
+    import_zip(
+        &h,
+        &token,
+        &[("Piano/b.wav", &b)],
+        &[("packId", report["packId"].as_str().unwrap())],
+    )
+    .await;
+    let (second, zones) = fingerprints().await;
+    assert_eq!(zones, 2);
+    assert_ne!(second, first);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sfz_without_resolvable_regions_should_be_422_until_its_samples_arrive() {
     let h = harness().await;
     let (token, _) = h.pair("Mac").await;

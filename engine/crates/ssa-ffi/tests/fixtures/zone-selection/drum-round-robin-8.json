@@ -1,0 +1,25 @@
+{
+  "description": "Round-robin de 8 na caixa (fora de ordem): o motor guarda as 4 primeiras por seqPosition. Chimbal fechado pelo mapa GM com 2 camadas × 3 variações: só a camada forte (contém 100) e suas 3 variações.",
+  "voice": "drums",
+  "zones": [
+    { "id": "rr5", "lokey": 38, "hikey": 38, "rootKey": 38, "lovel": 1, "hivel": 127, "piece": "snare", "seqPosition": 5, "seqLength": 8 },
+    { "id": "rr1", "lokey": 38, "hikey": 38, "rootKey": 38, "lovel": 1, "hivel": 127, "piece": "snare", "seqPosition": 1, "seqLength": 8 },
+    { "id": "rr8", "lokey": 38, "hikey": 38, "rootKey": 38, "lovel": 1, "hivel": 127, "piece": "snare", "seqPosition": 8, "seqLength": 8 },
+    { "id": "rr2", "lokey": 38, "hikey": 38, "rootKey": 38, "lovel": 1, "hivel": 127, "piece": "snare", "seqPosition": 2, "seqLength": 8 },
+    { "id": "rr7", "lokey": 38, "hikey": 38, "rootKey": 38, "lovel": 1, "hivel": 127, "piece": "snare", "seqPosition": 7, "seqLength": 8 },
+    { "id": "rr3", "lokey": 38, "hikey": 38, "rootKey": 38, "lovel": 1, "hivel": 127, "piece": "snare", "seqPosition": 3, "seqLength": 8 },
+    { "id": "rr6", "lokey": 38, "hikey": 38, "rootKey": 38, "lovel": 1, "hivel": 127, "piece": "snare", "seqPosition": 6, "seqLength": 8 },
+    { "id": "rr4", "lokey": 38, "hikey": 38, "rootKey": 38, "lovel": 1, "hivel": 127, "piece": "snare", "seqPosition": 4, "seqLength": 8 },
+    { "id": "h1a", "lokey": 42, "hikey": 42, "rootKey": 42, "lovel": 1, "hivel": 90, "seqPosition": 1, "seqLength": 3 },
+    { "id": "h1b", "lokey": 42, "hikey": 42, "rootKey": 42, "lovel": 1, "hivel": 90, "seqPosition": 2, "seqLength": 3 },
+    { "id": "h1c", "lokey": 42, "hikey": 42, "rootKey": 42, "lovel": 1, "hivel": 90, "seqPosition": 3, "seqLength": 3 },
+    { "id": "h2a", "lokey": 42, "hikey": 42, "rootKey": 42, "lovel": 91, "hivel": 127, "seqPosition": 1, "seqLength": 3 },
+    { "id": "h2b", "lokey": 42, "hikey": 42, "rootKey": 42, "lovel": 91, "hivel": 127, "seqPosition": 2, "seqLength": 3 },
+    { "id": "h2c", "lokey": 42, "hikey": 42, "rootKey": 42, "lovel": 91, "hivel": 127, "seqPosition": 3, "seqLength": 3 }
+  ],
+  "expected": {
+    "pads": { "snare": ["rr1", "rr2", "rr3", "rr4"], "closedHat": ["h2a", "h2b", "h2c"] },
+    "synthDrums": ["kick", "openHat", "floorTom", "rackTom", "clap", "crash"],
+    "played": ["rr1", "rr2", "rr3", "rr4", "h2a", "h2b", "h2c"]
+  }
+}

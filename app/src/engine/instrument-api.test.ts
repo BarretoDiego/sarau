@@ -127,7 +127,7 @@ test('demo engine simulates instrument loads and previews', async () => {
   engine.dispose();
 });
 
-test('voice params follow the zone mapping and only reach the engine when changed', async () => {
+test('voice params on Acervo zones send only the user offsets and only reach the engine when changed', async () => {
   const { mod, sent, event } = fakeModule();
   const api = createNativeInstrumentApi(mod, () => {});
   api.setInstrumentVoiceParams('piano', { volume: 1, attackMs: null, releaseMs: null });
@@ -135,22 +135,27 @@ test('voice params follow the zone mapping and only reach the engine when change
   const loading = api.loadInstrumentZones('piano', [
     zone({ lokey: 36, hikey: 59, rootKey: 48, hivel: 127, gainDb: -6 }),
     zone({ path: '/cache/soft.flac', lokey: 36, hikey: 59, rootKey: 48, hivel: 64 }),
-    zone({ path: '/cache/high.flac', lokey: 72, hikey: 83, rootKey: 76, tuneCents: 50 }),
+    zone({ path: '/cache/high.flac', lokey: 72, hikey: 83, rootKey: 76, tuneCents: 50, loopMode: 'one_shot' }),
   ]);
   event({ type: 'instrumentVoiceReady', job: 1, voice: 'piano', zones: 3 });
   await loading;
-  api.setInstrumentVoiceParams('piano', { volume: 0.5, attackMs: 20, releaseMs: 400 });
+  api.setInstrumentVoiceParams('piano', { volume: 0.5, attackMs: 20, releaseMs: null });
   const pads = sent.filter(c => c.type === 'setPadParams') as { pad: number; params: { gain: number; pitchSemitones: number; attackMs: number; releaseMs: number; mode: string } }[];
   assert.equal(pads.length, 48);
   assert.equal(pads[0].pad, 144);
-  assert.equal(pads[0].params.pitchSemitones, 36 - 48, 'C2 plays the loud zone rooted at C3');
-  assert.ok(Math.abs(pads[0].params.gain - 0.5 * Math.pow(10, -6 / 20)) < 1e-9);
+  // The engine already put note − rootKey + tune and gainDb into each sample: the pad gets only the user's part.
+  assert.equal(pads[0].params.pitchSemitones, 0, 'no second root/tune shift');
+  assert.equal(pads[0].params.gain, 0.5, 'gainDb is not applied twice');
   assert.equal(pads[0].params.attackMs, 20);
+  assert.equal(pads[0].params.releaseMs, 300, 'keeps the engine plan release of the sampled piano');
   assert.equal(pads[0].params.mode, 'gate');
-  // Note 66 is covered by no zone: nearest rootKey is 76 (|66−76| = 10 < |66−48| = 18).
-  assert.equal(pads[30].params.pitchSemitones, 66 - 76 + 0.5);
+  // Note 66 borrows the nearest root (76), whose zone is one_shot: the tweak keeps the plan's mode.
+  assert.equal(pads[30].params.pitchSemitones, 0);
+  assert.equal(pads[30].params.mode, 'oneShot', 'one_shot zones stay one-shot');
   api.setInstrumentVoiceParams('piano', { volume: 1, attackMs: null, releaseMs: null });
   assert.equal(sent.filter(c => c.type === 'setPadParams').length, 96, 'returning to neutral restores the base params once');
+  const restored = sent.filter(c => c.type === 'setPadParams').slice(48) as typeof pads;
+  assert.deepEqual(restored[0].params, { gain: 1, pitchSemitones: 0, pan: 0, chokeGroup: 0, mode: 'gate', attackMs: 1, releaseMs: 300 });
   api.setInstrumentVoiceParams('piano', { volume: 1, attackMs: null, releaseMs: null });
   assert.equal(sent.filter(c => c.type === 'setPadParams').length, 96);
   api.dispose();
@@ -170,26 +175,66 @@ test('drum piece tweaks keep the synthesised hat choke and pan', () => {
   api.dispose();
 });
 
+test('sampled drum tweaks find the piece zone by `piece`, not the GM note, and send only offsets', async () => {
+  const { voicePadParams } = await import('./instrument-params.ts');
+  // MuldjordKit-like: the snare lives on 50 (GM rack tom) and the kick on 48.
+  const zones = [
+    zone({ path: '/k.flac', lokey: 48, hikey: 48, rootKey: 48, gainDb: -6, piece: 'kick' }),
+    zone({ path: '/s.flac', lokey: 50, hikey: 50, rootKey: 50, tuneCents: 30, gainDb: 3, piece: 'snare' }),
+  ];
+  const pieces = Array.from({ length: 8 }, (_, i) => ({ volume: i === 1 ? 0.5 : 1, tuneSemitones: i === 1 ? 2 : 0 }));
+  const pads = voicePadParams('drums', zones, { volume: 0.8, attackMs: null, releaseMs: null, pieces });
+  assert.deepEqual(pads[0].params, { gain: 0.8, pitchSemitones: 0, pan: 0, chokeGroup: 0, mode: 'oneShot', attackMs: 0.2, releaseMs: 40 });
+  assert.deepEqual(pads[1].params, { gain: 0.8 * 0.5, pitchSemitones: 2, pan: 0, chokeGroup: 0, mode: 'oneShot', attackMs: 0.2, releaseMs: 40 });
+  // Rack tom (GM 45/48/50) has no zone of its own: still the synthesised pad.
+  assert.deepEqual(pads[5].params, { gain: 0.72 * 0.8, pitchSemitones: 0, pan: 0.22, chokeGroup: 0, mode: 'oneShot', attackMs: 0.6, releaseMs: 40 });
+});
+
+const FIXTURES = new URL('../../../engine/crates/ssa-ffi/tests/fixtures/zone-selection/', import.meta.url);
+const readFixture = async (name: string) => {
+  const { readFile } = await import('node:fs/promises');
+  return JSON.parse(await readFile(new URL(name, FIXTURES), 'utf8'));
+};
+
+test('sound tweak on an Acervo voice sends the setPadParams of the shared fixture (engine renders it)', async () => {
+  const { voicePadParams } = await import('./instrument-params.ts');
+  const fixture = await readFixture('tweak-offsets.json');
+  const pads = voicePadParams(fixture.voice, [{ path: '/z.wav', ...fixture.zone }], fixture.tweak);
+  const pad = pads.find(p => p.pad === fixture.pad);
+  assert.ok(pad);
+  assert.deepEqual(pad.params, fixture.setPadParams);
+});
+
+test('base attack/release of sampled pads match the engine plan (shared fixture)', async () => {
+  const { voicePadParams, NEUTRAL_TWEAK } = await import('./instrument-params.ts');
+  const fixture = await readFixture('sampled-params.json');
+  for (const [voice, want] of Object.entries(fixture.voices) as [Parameters<typeof voicePadParams>[0], { attackMs: number; releaseMs: number }][]) {
+    const z = zone({ lokey: 0, hikey: 127, rootKey: 60, piece: voice === 'drums' ? 'kick' : null });
+    const [first] = voicePadParams(voice, [z], NEUTRAL_TWEAK);
+    assert.deepEqual({ attackMs: first.params.attackMs, releaseMs: first.params.releaseMs }, want, voice);
+  }
+});
+
 test('recording: native start/stop resolve on engine events, names the file, and reaches the snapshot', async () => {
   const { createNativeRecordingApi } = await import('./recording-api.ts');
   const { withInstrumentApi } = await import('./instrument-api.ts');
   const { mod, sent, event } = fakeModule();
   const recording = createNativeRecordingApi(mod, { recordingsDir: () => '/docs/recordings/', now: () => new Date(2026, 10, 26, 9, 5, 7), onError: () => {} });
   const starting = recording.startRecording('Instrumentos');
-  assert.deepEqual(sent.at(-1), { type: 'recordStart', path: '/docs/recordings/sarau-instrumentos-20261126-090507.wav', format: 'wav' });
+  assert.deepEqual(sent.at(-1), { type: 'recordStart', path: '/docs/recordings/sarau-instrumentos-20261126-090507-000.wav', format: 'wav' });
   await assert.rejects(recording.startRecording(), /em curso/);
-  event({ type: 'recordStarted', path: '/docs/recordings/sarau-instrumentos-20261126-090507.wav' });
-  assert.deepEqual(await starting, { path: '/docs/recordings/sarau-instrumentos-20261126-090507.wav' });
-  assert.equal(recording.getRecording()?.path, '/docs/recordings/sarau-instrumentos-20261126-090507.wav');
+  event({ type: 'recordStarted', path: '/docs/recordings/sarau-instrumentos-20261126-090507-000.wav' });
+  assert.deepEqual(await starting, { path: '/docs/recordings/sarau-instrumentos-20261126-090507-000.wav' });
+  assert.equal(recording.getRecording()?.path, '/docs/recordings/sarau-instrumentos-20261126-090507-000.wav');
 
   const base = new DemoEngine({ intervalMs: 0 });
   const engine = withInstrumentApi(base, createNativeInstrumentApi(mod, () => {}), recording);
-  assert.equal(engine.getSnapshot().recording?.path, '/docs/recordings/sarau-instrumentos-20261126-090507.wav');
+  assert.equal(engine.getSnapshot().recording?.path, '/docs/recordings/sarau-instrumentos-20261126-090507-000.wav');
 
   const stopping = engine.stopRecording();
   assert.deepEqual(sent.at(-1), { type: 'recordStop' });
-  event({ type: 'recordStopped', path: '/docs/recordings/sarau-instrumentos-20261126-090507.wav', durationSecs: 3.5, bytes: 1000 });
-  assert.deepEqual(await stopping, { path: '/docs/recordings/sarau-instrumentos-20261126-090507.wav', durationSecs: 3.5, bytes: 1000 });
+  event({ type: 'recordStopped', path: '/docs/recordings/sarau-instrumentos-20261126-090507-000.wav', durationSecs: 3.5, bytes: 1000 });
+  assert.deepEqual(await stopping, { path: '/docs/recordings/sarau-instrumentos-20261126-090507-000.wav', durationSecs: 3.5, bytes: 1000, overruns: 0, limitReached: false });
   assert.equal(engine.getSnapshot().recording, null);
   await assert.rejects(engine.stopRecording(), /Nenhuma/);
 
@@ -203,7 +248,7 @@ test('recording: demo engine simulates a take', async () => {
   let now = Date.UTC(2026, 0, 2, 3, 4, 5);
   const engine = new DemoEngine({ intervalMs: 0, now: () => now });
   const { path } = await engine.startRecording('dj');
-  assert.match(path, /^demo:\/\/recordings\/sarau-dj-\d{8}-\d{6}\.wav$/);
+  assert.match(path, /^demo:\/\/recordings\/sarau-dj-\d{8}-\d{6}-\d{3}\.wav$/);
   assert.equal(engine.getSnapshot().recording?.path, path);
   now += 2500;
   const result = await engine.stopRecording();

@@ -9,7 +9,7 @@ import { NEUTRAL_TWEAK, type VoiceTweak } from '../../engine/instrument-params.t
 import type { AppEngine, InstrumentVoiceId, PadBank, TrackSource } from '../../engine/types.ts';
 import type { AcervoInstrument, AcervoInstrumentZone } from '../../library/acervo.ts';
 import {
-  blobCacheKey, type CacheIndexStore, type InstrumentCache, type InstrumentCacheClient,
+  InstrumentDownloadCancelled, blobCacheKey, type CacheIndexStore, type InstrumentCache, type InstrumentCacheClient,
 } from '../../library/instrument-cache.ts';
 import {
   choiceId, defaultPrefs, optionChoice, parsePrefs, voicesToReset,
@@ -119,6 +119,7 @@ export class SoundController {
     ]);
     let instruments: AcervoInstrument[] = [];
     try { instruments = rawCatalog ? JSON.parse(rawCatalog) as AcervoInstrument[] : []; } catch { instruments = []; }
+    if (Array.isArray(instruments)) this.options.cache.observeCatalog(instruments);
     const items: Record<string, ItemStatus> = {};
     ready.forEach(itemId => { items[itemId] = { state: 'ready', fraction: 1 }; });
     this.update({ loaded: true, prefs: parsePrefs(rawPrefs), instruments: Array.isArray(instruments) ? instruments : [], items });
@@ -130,6 +131,8 @@ export class SoundController {
     this.update({ catalog: 'loading', catalogError: null });
     try {
       const instruments = await client.listInstruments();
+      // Fingerprints novos: zonas em cache de um instrumento que mudou no servidor são buscadas de novo.
+      this.options.cache.observeCatalog(instruments);
       this.update({ instruments, catalog: 'ready' });
       void this.options.catalogStore.save(JSON.stringify(instruments)).catch(() => {});
     } catch (error) {
@@ -280,11 +283,14 @@ export class SoundController {
       const prepared = await this.options.cache.prepare(itemId, {
         signal: controller.signal,
         onProgress: progress => {
+          // Um download cancelado ainda pode terminar um blob em curso: não volta a "baixando".
+          if (controller.signal.aborted) return;
           this.setItem(itemId, { state: 'downloading', fraction: progress.fraction });
           const job = this.state.jobs[slot];
           if (job?.optionId === optionId) this.setJob(slot, { ...job, fraction: progress.fraction });
         },
       });
+      if (controller.signal.aborted) throw new InstrumentDownloadCancelled();
       this.setItem(itemId, { state: 'ready', fraction: 1 });
       const known = this.state.plans[itemId];
       if (known) this.update({ plans: { ...this.state.plans, [itemId]: { ...known, missingBytes: 0 } } });
@@ -300,11 +306,13 @@ export class SoundController {
       return true;
     } catch (error) {
       if (this.disposed) return false;
-      this.setJob(slot, null);
+      // A→B no mesmo slot: o job (e o progresso) já é de B; só limpa se ainda é desta instalação.
+      if (this.aborts[slot] === controller && this.state.jobs[slot]?.optionId === optionId) this.setJob(slot, null);
+      const downloadingElsewhere = () => SLOTS.some(other => this.state.jobs[other]?.optionId === optionId);
       if (isAbort(error)) {
         const ready = await this.options.cache.readyItems().catch(() => new Set<string>());
-        this.setItem(itemId, { state: ready.has(itemId) ? 'ready' : 'idle', fraction: 0 });
-      } else {
+        if (!this.disposed && !downloadingElsewhere()) this.setItem(itemId, { state: ready.has(itemId) ? 'ready' : 'idle', fraction: 0 });
+      } else if (!downloadingElsewhere()) {
         this.setItem(itemId, { state: 'error', fraction: 0, error: errorText(error, 'Não foi possível baixar o instrumento.') });
       }
       return false;

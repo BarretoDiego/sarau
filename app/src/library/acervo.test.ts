@@ -57,7 +57,7 @@ const respond = (body: unknown, status = 200) => ({ ok: status >= 200 && status 
 test('lists the Acervo instruments with the contract fields and the bearer token', async () => {
   const instrument = {
     itemId: 'sfz-1', name: 'Piano', packId: 'pk', packName: 'Meta Open Sound - Piano 1.0.0', family: 'keys', zoneCount: 88,
-    totalBytes: 123456789, keyRange: [21, 108], velocityLayers: 2, license: 'CC0-1.0', attribution: null,
+    totalBytes: 123456789, keyRange: [21, 108], velocityLayers: 2, license: 'CC0-1.0', attribution: null, fingerprint: 'c'.repeat(64),
   };
   const client = createAcervoClient({ baseUrl: 'https://acervo.example.org', token: 'tok' }, async (url, init) => {
     assert.equal(new URL(url).pathname, '/v1/instruments');
@@ -79,12 +79,12 @@ test('reads instrument zones with round-robin, loop and drum piece; encodes the 
   const client = createAcervoClient({ baseUrl: 'https://acervo.example.org', token: 'tok' }, async url => {
     const path = new URL(url).pathname;
     if (path === '/v1/items/a%2Fb/instrument') {
-      return respond({ itemId: 'a/b', name: 'Kit', family: 'drums', packId: 'pk', zones: [full, legacy, { ...legacy, piece: 'cowbell', loopMode: 'x' }], warnings: ['w'] });
+      return respond({ itemId: 'a/b', name: 'Kit', family: 'drums', packId: 'pk', fingerprint: 'd'.repeat(64), zones: [full, legacy, { ...legacy, piece: 'cowbell', loopMode: 'x' }], warnings: ['w'] });
     }
     return respond({ error: 'not_found' }, path.includes('missing') ? 404 : 422);
   });
   const zones = await client.instrumentZones('a/b');
-  assert.deepEqual([zones.itemId, zones.family, zones.warnings], ['a/b', 'drums', ['w']]);
+  assert.deepEqual([zones.itemId, zones.family, zones.warnings, zones.fingerprint], ['a/b', 'drums', ['w'], 'd'.repeat(64)]);
   assert.deepEqual(zones.zones[0], full);
   assert.deepEqual(zones.zones[1], {
     ...legacy, seqPosition: 1, seqLength: 1, randLo: 0, randHi: 1, loopMode: 'no_loop', loopStart: null, loopEnd: null, piece: null,

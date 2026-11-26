@@ -1,0 +1,20 @@
+{
+  "description": "Bateria com 4 camadas (1–40/41–90/91–110/111–127): uma camada por peça, a que contém a velocidade 100. A caixa vem pelo `piece`, o bumbo pelo mapa GM; `ride` não tem pad.",
+  "voice": "drums",
+  "zones": [
+    { "id": "k1", "lokey": 36, "hikey": 36, "rootKey": 36, "lovel": 1, "hivel": 40 },
+    { "id": "k2", "lokey": 36, "hikey": 36, "rootKey": 36, "lovel": 41, "hivel": 90 },
+    { "id": "k3", "lokey": 36, "hikey": 36, "rootKey": 36, "lovel": 91, "hivel": 110 },
+    { "id": "k4", "lokey": 36, "hikey": 36, "rootKey": 36, "lovel": 111, "hivel": 127 },
+    { "id": "s1", "lokey": 50, "hikey": 50, "rootKey": 50, "lovel": 1, "hivel": 40, "piece": "snare" },
+    { "id": "s2", "lokey": 50, "hikey": 50, "rootKey": 50, "lovel": 41, "hivel": 90, "piece": "snare" },
+    { "id": "s3", "lokey": 50, "hikey": 50, "rootKey": 50, "lovel": 91, "hivel": 110, "piece": "snare" },
+    { "id": "s4", "lokey": 50, "hikey": 50, "rootKey": 50, "lovel": 111, "hivel": 127, "piece": "snare" },
+    { "id": "r1", "lokey": 51, "hikey": 51, "rootKey": 51, "lovel": 1, "hivel": 127, "piece": "ride" }
+  ],
+  "expected": {
+    "pads": { "kick": ["k3"], "snare": ["s3"] },
+    "synthDrums": ["closedHat", "openHat", "floorTom", "rackTom", "clap", "crash"],
+    "played": ["k3", "s3"]
+  }
+}

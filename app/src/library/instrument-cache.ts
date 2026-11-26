@@ -13,6 +13,7 @@
  *
  * Sem dependências de React Native: as dependências de plataforma chegam por injeção.
  */
+import { planVoiceZones } from '../engine/instrument-params.ts';
 import type { InstrumentZone } from '../engine/types.ts';
 import type { AcervoInstrument, AcervoInstrumentZone, AcervoInstrumentZones } from './acervo.ts';
 
@@ -44,7 +45,16 @@ export type PreparedInstrument = {
   fromCache: boolean;
 };
 
-type IndexedInstrument = { name: string; family?: AcervoInstrument['family']; zones: AcervoInstrumentZone[]; warnings: string[] };
+type IndexedInstrument = {
+  name: string;
+  family?: AcervoInstrument['family'];
+  zones: AcervoInstrumentZone[];
+  warnings: string[];
+  /** `fingerprint` do servidor quando as zonas foram buscadas (ausente em servidores antigos). */
+  fingerprint?: string;
+  /** Um blob das zonas sumiu do servidor (404): buscar as zonas de novo antes de usar. */
+  stale?: boolean;
+};
 type CacheIndex = { version: 1; blobs: Record<string, string>; instruments: Record<string, IndexedInstrument> };
 
 export class InstrumentDownloadCancelled extends Error {
@@ -55,6 +65,11 @@ export class InstrumentDownloadCancelled extends Error {
 }
 
 export const INSTRUMENT_BLOB_CACHE_PREFIX = 'acervo-blob:';
+
+/** O blob não existe mais no servidor (`downloadToCache` rejeita com "download failed: HTTP 404"). */
+export function isMissingBlob(error: unknown) {
+  return error instanceof Error && /\bHTTP 404\b/.test(error.message);
+}
 const INDEX_VERSION = 1;
 
 export function blobCacheKey(sha256: string) {
@@ -93,75 +108,20 @@ export function distinctBlobs(zones: readonly AcervoInstrumentZone[]): { sha256:
 }
 
 export type ZoneSelection = 'melodic' | 'drums';
-export const FIRST_PLAYED_NOTE = 36;
-export const LAST_PLAYED_NOTE = 83;
-/** Velocidades das duas camadas da bateria (média e forte). */
-export const DRUM_LAYER_VELOCITIES = [80, 115] as const;
-const APP_PIECES = ['kick', 'snare', 'closedHat', 'openHat', 'floorTom', 'rackTom', 'clap', 'crash'] as const;
-const GM_PIECE_NOTES: readonly (readonly number[])[] = [[36], [38], [42], [46], [41, 43], [45, 48, 50], [39, 37], [49, 57]];
-
-const sameSlot = (a: AcervoInstrumentZone, b: AcervoInstrumentZone) =>
-  a.lokey === b.lokey && a.hikey === b.hikey && a.lovel === b.lovel && a.hivel === b.hivel;
-
-/** A zona que a regra do motor escolhe para `note` (contrato §2): cobre a nota e a velocidade, maior `hivel`. */
-function engineZone(zones: readonly AcervoInstrumentZone[], note: number, velocity: number): AcervoInstrumentZone | null {
-  let best: AcervoInstrumentZone | null = null;
-  for (const zone of zones) {
-    if (note < zone.lokey || note > zone.hikey || velocity < zone.lovel || velocity > zone.hivel) continue;
-    if (!best || zone.hivel > best.hivel) best = zone;
-  }
-  return best;
-}
-
-function nearestRoot(zones: readonly AcervoInstrumentZone[], note: number): AcervoInstrumentZone | null {
-  let best: AcervoInstrumentZone | null = null;
-  for (const zone of zones) if (!best || Math.abs(zone.rootKey - note) < Math.abs(best.rootKey - note)) best = zone;
-  return best;
-}
-
-function nearestLayer(zones: readonly AcervoInstrumentZone[], velocity: number): AcervoInstrumentZone | null {
-  let best: AcervoInstrumentZone | null = null;
-  for (const zone of zones) {
-    const distance = Math.abs((zone.lovel + zone.hivel) / 2 - velocity);
-    if (!best || distance < Math.abs((best.lovel + best.hivel) / 2 - velocity)) best = zone;
-  }
-  return best;
-}
 
 /**
- * Só as zonas que o app toca (contrato §3), na ordem original:
- * - melódicos: por nota 36–83, a zona da regra de velocidade 100 (ou a de `rootKey` mais próxima),
- *   mais as variações de round-robin dela (mesma tecla e velocidade);
- * - bateria: por peça do app (pelo `piece` do servidor, com o mapa GM de reserva), uma tecla
- *   (a mais baixa da peça), as camadas média (~80) e forte (~115) e as variações de round-robin.
+ * Só as zonas que o motor toca (contrato §3), na ordem original: a união das alternativas de cada
+ * pad do plano do motor (`planVoiceZones`, espelho de `plan()` em `zones.rs`):
+ * - melódicos: por nota 36–83, a camada que contém a velocidade 100 (senão a de maior `hivel`;
+ *   sem zona na nota, a de `rootKey` mais próxima);
+ * - bateria: por peça do app (pelo `piece` do servidor, com o mapa GM de reserva), uma camada pela
+ *   mesma regra;
+ * - mais as variações de round-robin dessa zona (até 4), só quando há informação de rotação.
  */
-export function selectPlayedZones(zones: readonly AcervoInstrumentZone[], mode: ZoneSelection): AcervoInstrumentZone[] {
-  const picked = new Set<AcervoInstrumentZone>();
-  const addWithSiblings = (zone: AcervoInstrumentZone | null, pool: readonly AcervoInstrumentZone[]) => {
-    if (!zone) return;
-    for (const candidate of pool) if (candidate === zone || sameSlot(candidate, zone)) picked.add(candidate);
-  };
-  if (mode === 'melodic') {
-    for (let note = FIRST_PLAYED_NOTE; note <= LAST_PLAYED_NOTE; note++) {
-      addWithSiblings(engineZone(zones, note, 100) ?? nearestRoot(zones, note), zones);
-    }
-  } else {
-    APP_PIECES.forEach((piece, index) => {
-      let pool = zones.filter(zone => zone.piece === piece);
-      if (!pool.length) {
-        const unlabeled = zones.filter(zone => !zone.piece);
-        const note = GM_PIECE_NOTES[index].find(n => unlabeled.some(zone => n >= zone.lokey && n <= zone.hikey));
-        if (note === undefined) return;
-        pool = unlabeled.filter(zone => note >= zone.lokey && note <= zone.hikey);
-      }
-      const key = Math.min(...pool.map(zone => zone.lokey));
-      const onKey = pool.filter(zone => zone.lokey === key);
-      for (const velocity of DRUM_LAYER_VELOCITIES) {
-        addWithSiblings(engineZone(onKey, key, velocity) ?? nearestLayer(onKey, velocity), onKey);
-      }
-    });
-  }
-  return zones.filter(zone => picked.has(zone));
+export function selectPlayedZones<Z extends AcervoInstrumentZone>(zones: readonly Z[], mode: ZoneSelection): Z[] {
+  const picked = new Set<number>();
+  for (const pad of planVoiceZones(mode === 'drums', zones).pads) pad.zones.forEach(i => picked.add(i));
+  return zones.filter((_, i) => picked.has(i));
 }
 
 export function selectionFor(family: AcervoInstrument['family'] | undefined): ZoneSelection {
@@ -188,12 +148,16 @@ function parseIndex(raw: string | null): CacheIndex {
   }
 }
 
+/**
+ * Roda `work` com no máximo `limit` em paralelo. Um cancelamento ou uma falha param de agendar
+ * itens novos, mas a promessa só termina quando os que já começaram acabaram (`allSettled`): assim
+ * nenhum progresso chega depois da rejeição e o índice registra o que de fato baixou.
+ */
 async function runLimited<T>(items: readonly T[], limit: number, signal: AbortSignal | undefined, work: (item: T) => Promise<void>) {
   let next = 0;
   let failure: unknown;
   const worker = async () => {
-    while (failure === undefined && next < items.length) {
-      if (signal?.aborted) throw new InstrumentDownloadCancelled();
+    while (failure === undefined && !signal?.aborted && next < items.length) {
       const item = items[next++];
       try {
         await work(item);
@@ -202,10 +166,17 @@ async function runLimited<T>(items: readonly T[], limit: number, signal: AbortSi
       }
     }
   };
-  await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, worker));
-  if (failure !== undefined) throw failure;
+  await Promise.allSettled(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, worker));
   if (signal?.aborted) throw new InstrumentDownloadCancelled();
+  if (failure !== undefined) throw failure;
 }
+
+export type PrepareOptions = {
+  signal?: AbortSignal;
+  onProgress?: (progress: InstrumentDownloadProgress) => void;
+  /** Quais zonas baixar (padrão: pela família; `all` baixa tudo). */
+  selection?: ZoneSelection | 'all';
+};
 
 export type InstrumentCacheOptions = {
   client: InstrumentCacheClient;
@@ -225,6 +196,8 @@ export class InstrumentCache {
   private index: CacheIndex | null = null;
   private loading: Promise<CacheIndex> | null = null;
   private inflight = new Map<string, Promise<string>>();
+  /** Último `fingerprint` conhecido de cada item (catálogo do servidor). */
+  private readonly latest = new Map<string, string>();
   private writes: Promise<void> = Promise.resolve();
 
   constructor(options: InstrumentCacheOptions) {
@@ -235,8 +208,20 @@ export class InstrumentCache {
     this.concurrency = options.concurrency ?? 4;
   }
 
-  listInstruments(): Promise<AcervoInstrument[]> {
-    return this.client.listInstruments();
+  async listInstruments(): Promise<AcervoInstrument[]> {
+    const instruments = await this.client.listInstruments();
+    this.observeCatalog(instruments);
+    return instruments;
+  }
+
+  /**
+   * Guarda o `fingerprint` de cada instrumento do catálogo: um item cujas zonas no índice têm outro
+   * fingerprint é buscado de novo no próximo uso (sem rede, o índice continua valendo).
+   */
+  observeCatalog(instruments: readonly Pick<AcervoInstrument, 'itemId' | 'fingerprint'>[]) {
+    for (const instrument of instruments) {
+      if (instrument.fingerprint) this.latest.set(instrument.itemId, instrument.fingerprint);
+    }
   }
 
   /** Itens cujos blobs tocados estão todos no índice (sem conferir o disco). */
@@ -251,21 +236,30 @@ export class InstrumentCache {
    * Garante os blobs tocados de `itemId` no aparelho e devolve as zonas locais. Uma segunda chamada
    * depois do sucesso não usa a rede; depois de uma falha retoma do que já foi baixado.
    */
-  async prepare(itemId: string, options: {
-    signal?: AbortSignal;
-    onProgress?: (progress: InstrumentDownloadProgress) => void;
-    /** Quais zonas baixar (padrão: pela família; `all` baixa tudo). */
-    selection?: ZoneSelection | 'all';
-  } = {}): Promise<PreparedInstrument> {
+  async prepare(itemId: string, options: PrepareOptions = {}): Promise<PreparedInstrument> {
+    try {
+      return await this.prepareOnce(itemId, options, false);
+    } catch (error) {
+      if (!isMissingBlob(error) || options.signal?.aborted) throw error;
+      // Um blob sumiu do servidor: as zonas do índice estão velhas. Busca de novo uma vez.
+      const index = await this.loadIndex();
+      const entry = index.instruments[itemId];
+      if (entry) {
+        entry.stale = true;
+        this.persist();
+      }
+      return this.prepareOnce(itemId, options, true);
+    }
+  }
+
+  private async prepareOnce(itemId: string, options: PrepareOptions, refetch: boolean): Promise<PreparedInstrument> {
     const { signal, onProgress } = options;
     if (signal?.aborted) throw new InstrumentDownloadCancelled();
     const index = await this.loadIndex();
-    let entry = index.instruments[itemId];
-    let fromCache = Boolean(entry);
-    if (!entry) {
-      entry = await this.fetchEntry(itemId);
-      if (signal?.aborted) throw new InstrumentDownloadCancelled();
-    }
+    const known = index.instruments[itemId];
+    const entry = await this.entryFor(itemId, refetch);
+    let fromCache = entry === known;
+    if (signal?.aborted) throw new InstrumentDownloadCancelled();
     if (!entry.zones.length) throw new Error('Este instrumento não tem amostras tocáveis.');
 
     const selection = options.selection ?? selectionFor(entry.family);
@@ -275,20 +269,24 @@ export class InstrumentCache {
     const paths: Record<string, string> = {};
     let done = 0;
     let bytesDone = 0;
-    const report = () => onProgress?.({
-      done, total: blobs.length, bytesDone, bytesTotal,
-      fraction: blobs.length === 0 ? 1 : bytesTotal > 0 ? bytesDone / bytesTotal : done / blobs.length,
-    });
+    // Depois do cancelamento nada mais é reportado (um download em curso ainda pode terminar).
+    const report = () => {
+      if (signal?.aborted) return;
+      onProgress?.({
+        done, total: blobs.length, bytesDone, bytesTotal,
+        fraction: blobs.length === 0 ? 1 : bytesTotal > 0 ? bytesDone / bytesTotal : done / blobs.length,
+      });
+    };
 
     const missing: { sha256: string; bytes: number }[] = [];
     for (const blob of blobs) {
-      const known = index.blobs[blob.sha256];
-      if (known && await this.exists(known)) {
-        paths[blob.sha256] = known;
+      const path = index.blobs[blob.sha256];
+      if (path && await this.exists(path)) {
+        paths[blob.sha256] = path;
         done += 1;
         bytesDone += blob.bytes;
       } else {
-        if (known) delete index.blobs[blob.sha256];
+        if (path) delete index.blobs[blob.sha256];
         missing.push(blob);
       }
     }
@@ -305,10 +303,28 @@ export class InstrumentCache {
     return { itemId, name: entry.name, zones: toEngineZones(played, paths), warnings: entry.warnings, fromCache };
   }
 
-  /** Zonas de `itemId` (do índice, ou do servidor sem baixar blobs), para prévia e tamanho real. */
-  async describe(itemId: string): Promise<IndexedInstrument> {
+  /**
+   * Zonas de `itemId`: as do índice, a menos que estejam velhas (fingerprint do catálogo diferente
+   * ou blob 404) ou que `refetch` peça; aí busca no servidor. Sem rede, zonas velhas do índice
+   * continuam valendo (exceto com `refetch`).
+   */
+  private async entryFor(itemId: string, refetch: boolean): Promise<IndexedInstrument> {
     const index = await this.loadIndex();
-    return index.instruments[itemId] ?? this.fetchEntry(itemId);
+    const known = index.instruments[itemId];
+    const latest = this.latest.get(itemId);
+    const outdated = known && (known.stale || latest !== undefined && known.fingerprint !== latest);
+    if (known && !outdated && !refetch) return known;
+    try {
+      return await this.fetchEntry(itemId);
+    } catch (error) {
+      if (known && !refetch) return known;
+      throw error;
+    }
+  }
+
+  /** Zonas de `itemId` (do índice, ou do servidor sem baixar blobs), para prévia e tamanho real. */
+  describe(itemId: string): Promise<IndexedInstrument> {
+    return this.entryFor(itemId, false);
   }
 
   /** Bytes que faltam baixar e o total tocado de `itemId`. */
@@ -350,6 +366,10 @@ export class InstrumentCache {
     const entry: IndexedInstrument = {
       name: fetched.name, family: fetched.family, zones: fetched.zones.filter(zone => zone.sha256), warnings: fetched.warnings,
     };
+    if (fetched.fingerprint) {
+      entry.fingerprint = fetched.fingerprint;
+      this.latest.set(itemId, fetched.fingerprint);
+    }
     if (entry.zones.length) {
       const index = await this.loadIndex();
       index.instruments[itemId] = entry;

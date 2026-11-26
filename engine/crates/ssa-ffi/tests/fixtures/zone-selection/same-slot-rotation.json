@@ -1,0 +1,14 @@
+{
+  "description": "Zonas no mesmo slot sem informação de rotação (seqLength 1, mesma faixa rand): só a primeira toca. Com faixas rand diferentes, as duas se alternam em ordem de randLo.",
+  "voice": "piano",
+  "zones": [
+    { "id": "a", "lokey": 36, "hikey": 59, "rootKey": 48, "lovel": 1, "hivel": 127 },
+    { "id": "b", "lokey": 36, "hikey": 59, "rootKey": 48, "lovel": 1, "hivel": 127 },
+    { "id": "d", "lokey": 60, "hikey": 83, "rootKey": 72, "lovel": 1, "hivel": 127, "randLo": 0.5, "randHi": 1.0 },
+    { "id": "c", "lokey": 60, "hikey": 83, "rootKey": 72, "lovel": 1, "hivel": 127, "randLo": 0.0, "randHi": 0.5 }
+  ],
+  "expected": {
+    "pads": { "36-59": ["a"], "60-83": ["c", "d"] },
+    "played": ["a", "d", "c"]
+  }
+}

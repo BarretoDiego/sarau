@@ -229,6 +229,62 @@ fn zones_pitch_notes_inside_and_outside_their_ranges() {
     );
 }
 
+/// The Sound tweak (`docs/instrument-zones.md` §2): the app's `setPadParams` carries only the
+/// user's offsets (shared fixture, also checked by the app tests), so the zone's own shift and
+/// `gainDb` apply exactly once.
+#[test]
+fn sound_tweak_on_acervo_zones_applies_shift_and_gain_once() {
+    let fixture: Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/zone-selection/tweak-offsets.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let amplitude = 0.5;
+    let root = fixture["zone"]["rootKey"].as_f64().unwrap();
+    let sample = tone(&dir.path().join("z.wav"), midi_hz(root), amplitude, 2.0);
+    let mut zone = fixture["zone"].clone();
+    zone["path"] = json!(sample);
+    // A 0 dB zone at its root gives the bus level to compare against.
+    let reference = tone(&dir.path().join("ref.wav"), midi_hz(71.0), amplitude, 2.0);
+    let reference = json!({"path": reference, "lokey": 70, "hikey": 72, "rootKey": 71});
+    load(
+        &engine,
+        fixture["voice"].as_str().unwrap(),
+        &json!([zone, reference]),
+    );
+    let pad = u32::try_from(fixture["pad"].as_u64().unwrap()).unwrap();
+    let note = fixture["note"].as_f64().unwrap();
+    assert_eq!(pad, piano_pad(note as u32));
+
+    let unity = f64::from(peak(&engine.note(piano_pad(71), 0.5).master));
+    let zone_gain = 10f64.powf(fixture["zone"]["gainDb"].as_f64().unwrap() / 20.0);
+    let before = engine.note(pad, 0.5);
+    assert_hz(&before.master, midi_hz(note));
+    let p0 = f64::from(peak(&before.master));
+    assert!(
+        (p0 / (unity * zone_gain) - 1.0).abs() < 0.03,
+        "untweaked level {p0} vs 0 dB {unity}"
+    );
+
+    engine.cmd(&json!({"type":"setPadParams","pad":pad,"params":fixture["setPadParams"]}));
+    let after = engine.note(pad, 0.5);
+    // Exactly one semitone above the sample (root 37 → note 38), not two.
+    assert_hz(&after.master, midi_hz(root + 1.0));
+    let volume = fixture["tweak"]["volume"].as_f64().unwrap();
+    let p1 = f64::from(peak(&after.master));
+    // −6 dB once, times the user's 0.8.
+    assert!(
+        (p1 / (unity * zone_gain * volume) - 1.0).abs() < 0.03,
+        "tweaked level {p1}, want {}",
+        unity * zone_gain * volume
+    );
+}
+
 #[test]
 fn drums_map_gm_notes_and_keep_the_synth_for_missing_pieces() {
     let dir = tempfile::tempdir().unwrap();

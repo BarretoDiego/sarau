@@ -206,6 +206,24 @@ pub fn license_label(id: &str) -> String {
     }
 }
 
+/// Version of the resolution rules folded into [`fingerprint`]: bump it when the server
+/// starts resolving the same SFZ into different zones, so apps refetch them.
+const RESOLVER_VERSION: &str = "zones-v1";
+
+/// Opaque fingerprint of an instrument's resolved zones, sent with `/v1/instruments` and
+/// `/v1/items/{id}/instrument` (`docs/instrument-zones.md` §1): sha256 of the SFZ blob, the
+/// pack fingerprint (items count + last change, so added/removed samples count), the family
+/// (it decides `piece`) and the resolver version. Apps refetch zones when it changes.
+pub fn fingerprint(sfz_sha256: &str, pack_fingerprint: &str, family: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for part in [RESOLVER_VERSION, sfz_sha256, pack_fingerprint, family] {
+        hasher.update(part.as_bytes());
+        hasher.update([0u8]);
+    }
+    hex::encode(hasher.finalize())
+}
+
 /// A non-deleted item of the instrument's pack.
 #[derive(Debug, Clone)]
 pub struct PackFile {
@@ -506,6 +524,23 @@ impl InstrumentCache {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn fingerprint_covers_sfz_pack_and_family() {
+        let base = fingerprint("aa", "3:10", "keys");
+        assert_eq!(base, fingerprint("aa", "3:10", "keys"));
+        assert_eq!(base.len(), 64);
+        for other in [
+            fingerprint("ab", "3:10", "keys"),
+            fingerprint("aa", "4:11", "keys"),
+            fingerprint("aa", "3:10", "drums"),
+            // Parts are separated: moving a character between them changes the hash.
+            fingerprint("aa3", ":10", "keys"),
+        ] {
+            assert_ne!(other, base);
+        }
+    }
+
     use super::*;
 
     fn tags(t: &[&str]) -> Vec<String> {

@@ -67,6 +67,15 @@ pub struct Parsed {
 
 /// Max `#include` nesting (also stops include cycles).
 const MAX_INCLUDE_DEPTH: usize = 8;
+/// Largest SFZ (or included file) read: real instruments are a few hundred KB at most.
+pub const MAX_SFZ_BYTES: u64 = 4 * 1024 * 1024;
+/// Budget of the whole expansion (the SFZ plus every `#include`, counted each time it is
+/// included): a file including itself k times would otherwise expand k^depth times.
+const MAX_EXPANDED_BYTES: usize = 16 * 1024 * 1024;
+/// Lines parsed over the whole expansion.
+const MAX_EXPANDED_LINES: usize = 400_000;
+/// `#include` directives followed over the whole expansion.
+const MAX_INCLUDES: usize = 1_024;
 /// Caps the number of individual warnings of one repetitive kind (missing samples, bad values).
 pub const MAX_WARNINGS_PER_KIND: usize = 20;
 
@@ -296,6 +305,11 @@ struct Parser<'a> {
     dropped_channel: usize,
     dropped_no_sample: usize,
     dropped_no_key: usize,
+    expanded_bytes: usize,
+    expanded_lines: usize,
+    includes: usize,
+    /// The expansion budget ran out: nothing more is read or parsed.
+    exhausted: bool,
 }
 
 /// Parses SFZ text. `loader` receives each `#include` path exactly as written and returns its
@@ -318,6 +332,10 @@ pub fn parse(text: &str, loader: &mut dyn FnMut(&str) -> Option<String>) -> Pars
         dropped_channel: 0,
         dropped_no_sample: 0,
         dropped_no_key: 0,
+        expanded_bytes: 0,
+        expanded_lines: 0,
+        includes: 0,
+        exhausted: false,
     };
     p.text(text, 0);
     p.flush();
@@ -325,13 +343,42 @@ pub fn parse(text: &str, loader: &mut dyn FnMut(&str) -> Option<String>) -> Pars
 }
 
 impl Parser<'_> {
+    /// Stops the expansion with one warning (the regions parsed so far are kept).
+    fn exhaust(&mut self, what: &str) {
+        if !self.exhausted {
+            self.exhausted = true;
+            self.warnings
+                .push(format!("SFZ grande demais ({what}); o resto foi ignorado"));
+        }
+    }
+
     fn text(&mut self, text: &str, depth: usize) {
+        if self.exhausted {
+            return;
+        }
+        if u64::try_from(text.len()).unwrap_or(u64::MAX) > MAX_SFZ_BYTES {
+            self.exhaust("arquivo acima de 4 MB");
+            return;
+        }
+        self.expanded_bytes = self.expanded_bytes.saturating_add(text.len());
+        if self.expanded_bytes > MAX_EXPANDED_BYTES {
+            self.exhaust("mais de 16 MB com os #include");
+            return;
+        }
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let clean = strip_comments(text);
         for raw_line in clean.lines() {
+            if self.exhausted {
+                return;
+            }
             let line = raw_line.trim();
             if line.is_empty() {
                 continue;
+            }
+            self.expanded_lines += 1;
+            if self.expanded_lines > MAX_EXPANDED_LINES {
+                self.exhaust("linhas demais com os #include");
+                return;
             }
             if let Some(rest) = line.strip_prefix("#define") {
                 self.define(rest);
@@ -366,6 +413,11 @@ impl Parser<'_> {
         if depth + 1 > MAX_INCLUDE_DEPTH {
             self.warnings
                 .push(format!("#include aninhado demais, ignorado: {path}"));
+            return;
+        }
+        self.includes += 1;
+        if self.includes > MAX_INCLUDES {
+            self.exhaust("#include demais");
             return;
         }
         let path = self.substitute(&path);
@@ -953,6 +1005,51 @@ mod tests {
         assert!(p
             .warnings
             .contains(&"variável não definida: $NOPE".to_string()));
+    }
+
+    #[test]
+    fn k_way_self_include_should_stop_at_the_expansion_budget() {
+        // Ten includes of itself per level: 10^8 expansions without a budget.
+        let body = "#include \"self.sfz\"\n".repeat(10) + "<region> sample=a.wav key=60\n";
+        let mut loads = 0usize;
+        let mut loader = |_: &str| {
+            loads += 1;
+            Some(body.clone())
+        };
+        let started = std::time::Instant::now();
+        let p = parse(&body, &mut loader);
+        assert!(loads <= MAX_INCLUDES, "{loads} loads");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert!(
+            p.warnings
+                .iter()
+                .any(|w| w.starts_with("SFZ grande demais")),
+            "{:?}",
+            p.warnings
+        );
+        assert!(!p.regions.is_empty() && p.regions.len() <= MAX_INCLUDES + 1);
+    }
+
+    #[test]
+    fn oversized_sfz_text_should_be_ignored() {
+        let big = format!(
+            "<region> sample=a.wav key=60\n// {}",
+            "x".repeat(usize::try_from(MAX_SFZ_BYTES).unwrap())
+        );
+        let p = parse_str(&big);
+        assert!(p.regions.is_empty());
+        assert!(p.warnings.iter().any(|w| w.contains("acima de 4 MB")));
+        // An oversized include stops the expansion as well.
+        let mut loader = |_: &str| Some(big.clone());
+        let p = parse(
+            "#include \"big.sfzh\"\n<region> sample=b.wav key=61",
+            &mut loader,
+        );
+        assert!(p.warnings.iter().any(|w| w.contains("acima de 4 MB")));
+        assert!(
+            p.regions.is_empty(),
+            "budget exhausted: nothing more is parsed"
+        );
     }
 
     #[test]

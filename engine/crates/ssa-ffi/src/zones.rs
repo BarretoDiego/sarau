@@ -391,7 +391,18 @@ fn secs_to_frames(secs: f64, sample_rate: u32) -> usize {
     (secs.clamp(0.0, 3_600.0) * f64::from(sample_rate)).round() as usize
 }
 
-/// Decoded size estimate of `path` limited to `max_secs` but at least `min_frames` (from
+/// Frames kept of a file: `max_secs`, but when `keep` frames must stay intact (a loop end),
+/// at least `keep` plus the truncation fade, so the fade never reaches into the loop.
+fn frame_limit(sample_rate: u32, max_secs: f64, keep: usize) -> usize {
+    let limit = secs_to_frames(max_secs, sample_rate);
+    if keep == 0 {
+        return limit.max(1);
+    }
+    let fade = secs_to_frames(TRUNCATE_FADE_MS / 1_000.0, sample_rate);
+    limit.max(keep.saturating_add(fade)).max(1)
+}
+
+/// Decoded size estimate of `path` limited to `max_secs` but keeping `min_frames` intact (from
 /// the container header).
 pub(crate) fn estimate_bytes(
     path: &Path,
@@ -399,7 +410,7 @@ pub(crate) fn estimate_bytes(
     min_frames: usize,
 ) -> Result<usize, MediaError> {
     let decoder = StreamingDecoder::open(path)?;
-    let limit = secs_to_frames(max_secs, decoder.sample_rate()).max(min_frames);
+    let limit = frame_limit(decoder.sample_rate(), max_secs, min_frames);
     let frames = decoder
         .total_frames()
         .and_then(|n| usize::try_from(n).ok())
@@ -407,9 +418,10 @@ pub(crate) fn estimate_bytes(
     Ok(frames * BYTES_PER_FRAME)
 }
 
-/// Decodes `[start_secs, start_secs + max_secs)` of a file (at least `min_frames`, e.g. to
-/// keep a loop end) without decoding what follows. A cut end fades out over
-/// [`TRUNCATE_FADE_MS`]; a late start fades in over 3 ms.
+/// Decodes `[start_secs, start_secs + max_secs)` of a file without decoding what follows. The
+/// first `min_frames` (a loop end) are kept intact: the cut then lands after them plus the fade.
+/// A cut end fades out over [`TRUNCATE_FADE_MS`], never before `min_frames`; a late start fades
+/// in over 3 ms.
 pub(crate) fn decode_limited(
     path: &Path,
     start_secs: f64,
@@ -419,7 +431,7 @@ pub(crate) fn decode_limited(
     let mut decoder = StreamingDecoder::open(path)?;
     let sr = decoder.sample_rate();
     let mut skip = secs_to_frames(start_secs, sr);
-    let limit = secs_to_frames(max_secs, sr).max(min_frames).max(1);
+    let limit = frame_limit(sr, max_secs, min_frames);
     let mut left = Vec::with_capacity(limit.min(sr as usize * 20));
     let mut right = Vec::with_capacity(left.capacity());
     let mut truncated = false;
@@ -436,10 +448,12 @@ pub(crate) fn decode_limited(
         }
     }
     if truncated {
+        // Only the frames after the kept part (the loop) may fade.
+        let room = left.len().saturating_sub(min_frames);
         fade(
             &mut left,
             &mut right,
-            secs_to_frames(TRUNCATE_FADE_MS / 1_000.0, sr),
+            secs_to_frames(TRUNCATE_FADE_MS / 1_000.0, sr).min(room),
             true,
         );
     }
@@ -1020,6 +1034,263 @@ mod tests {
             &[Zone::basic("a", 60, 60, 60), Zone::basic("b", 60, 60, 60)],
         );
         assert_eq!(zones_of(&pad_of(&plan, MELODIC_START + 24)), [0]);
+    }
+
+    // ----- shared fixtures (`tests/fixtures/zone-selection`, also read by the app) -----
+
+    fn fixture_dir() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/zone-selection")
+    }
+
+    fn fixture(name: &str) -> serde_json::Value {
+        let text = std::fs::read_to_string(fixture_dir().join(name))
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("{name}: {e}"))
+    }
+
+    fn fixture_voice(v: &serde_json::Value) -> InstrumentVoice {
+        serde_json::from_value(v["voice"].clone()).unwrap_or_else(|e| panic!("voice: {e}"))
+    }
+
+    /// Fixture zone → engine zone, with the same defaults as `JsonZone` in `command.rs`.
+    fn fixture_zone(z: &serde_json::Value) -> Zone {
+        let byte = |k: &str, d: u8| {
+            z[k].as_u64()
+                .map_or(d, |v| u8::try_from(v).unwrap_or_else(|_| panic!("{k}")))
+        };
+        let float = |k: &str, d: f32| {
+            #[expect(clippy::cast_possible_truncation, reason = "test fixture values")]
+            z[k].as_f64().map_or(d, |v| v as f32)
+        };
+        let seq = |k: &str| {
+            z[k].as_u64()
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(1)
+                .max(1)
+        };
+        let piece = z["piece"].as_str().map(|p| {
+            [
+                "kick",
+                "snare",
+                "closedHat",
+                "openHat",
+                "floorTom",
+                "rackTom",
+                "clap",
+                "crash",
+            ]
+            .iter()
+            .position(|n| *n == p)
+        });
+        Zone {
+            path: PathBuf::from(z["id"].as_str().unwrap_or("?")),
+            lokey: byte("lokey", 0),
+            hikey: byte("hikey", 127),
+            root_key: byte("rootKey", 60),
+            lovel: byte("lovel", 1),
+            hivel: byte("hivel", 127),
+            tune_cents: float("tuneCents", 0.0),
+            gain_db: float("gainDb", 0.0),
+            piece,
+            seq_position: seq("seqPosition"),
+            seq_length: seq("seqLength"),
+            rand_lo: float("randLo", 0.0),
+            rand_hi: float("randHi", 1.0),
+            ..Zone::basic("", 0, 0, 0)
+        }
+    }
+
+    fn ids(zones: &[Zone], indices: impl IntoIterator<Item = usize>) -> Vec<String> {
+        indices
+            .into_iter()
+            .map(|i| zones[i].path.display().to_string())
+            .collect()
+    }
+
+    fn strings(v: &serde_json::Value) -> Vec<String> {
+        v.as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|s| s.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Ids per pad, keyed like the fixture: piece names (drums) or `"lo-hi"` note ranges.
+    fn pads_by_key(
+        voice: InstrumentVoice,
+        zones: &[Zone],
+        plan: &Plan,
+    ) -> Vec<(String, Vec<String>)> {
+        const PIECES: [&str; DRUM_PIECES] = [
+            "kick",
+            "snare",
+            "closedHat",
+            "openHat",
+            "floorTom",
+            "rackTom",
+            "clap",
+            "crash",
+        ];
+        let mut out: Vec<(String, Vec<String>)> = Vec::new();
+        for p in &plan.pads {
+            let alts = ids(zones, p.alts.iter().map(|a| a.zone));
+            if voice == InstrumentVoice::Drums {
+                out.push((PIECES[p.pad - DRUM_START].to_string(), alts));
+                continue;
+            }
+            let note = FIRST_MIDI + i32::try_from(p.pad - voice.pads().start).unwrap_or(0);
+            match out.last_mut() {
+                Some((key, last)) if *last == alts => {
+                    let lo = key.split('-').next().unwrap_or_default().to_string();
+                    *key = format!("{lo}-{note}");
+                }
+                _ => out.push((format!("{note}-{note}"), alts)),
+            }
+        }
+        out
+    }
+
+    /// Union of every pad's alternatives, in the original zone order.
+    fn played(plan: &Plan) -> Vec<usize> {
+        let mut used: Vec<usize> = plan
+            .pads
+            .iter()
+            .flat_map(|p| p.alts.iter().map(|a| a.zone))
+            .collect();
+        used.sort_unstable();
+        used.dedup();
+        used
+    }
+
+    #[test]
+    fn zone_selection_fixtures_match_the_plan() {
+        let mut names: Vec<String> = std::fs::read_dir(fixture_dir())
+            .unwrap_or_else(|e| panic!("{e}"))
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.ends_with(".json"))
+            .collect();
+        names.sort();
+        let mut checked = 0;
+        for name in names {
+            let f = fixture(&name);
+            let Some(expected) = f.get("expected") else {
+                continue;
+            };
+            let voice = fixture_voice(&f);
+            let zones: Vec<Zone> = f["zones"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{name}: zones"))
+                .iter()
+                .map(fixture_zone)
+                .collect();
+            let plan = plan(voice, &zones);
+            let want: Vec<(String, Vec<String>)> = expected["pads"]
+                .as_object()
+                .unwrap_or_else(|| panic!("{name}: pads"))
+                .iter()
+                .map(|(k, v)| (k.clone(), strings(v)))
+                .collect();
+            let mut got = pads_by_key(voice, &zones, &plan);
+            let mut want_sorted = want.clone();
+            got.sort();
+            want_sorted.sort();
+            assert_eq!(got, want_sorted, "{name}: pads");
+            let used = played(&plan);
+            assert_eq!(
+                ids(&zones, used.iter().copied()),
+                strings(&expected["played"]),
+                "{name}: played"
+            );
+            if voice == InstrumentVoice::Drums {
+                const PIECES: [&str; DRUM_PIECES] = [
+                    "kick",
+                    "snare",
+                    "closedHat",
+                    "openHat",
+                    "floorTom",
+                    "rackTom",
+                    "clap",
+                    "crash",
+                ];
+                let synth: Vec<String> = plan
+                    .synth_drums
+                    .iter()
+                    .map(|&p| PIECES[p].to_string())
+                    .collect();
+                assert_eq!(
+                    synth,
+                    strings(&expected["synthDrums"]),
+                    "{name}: synth drums"
+                );
+            }
+            // The app sends only the played zones: the engine must plan them the same way.
+            let subset: Vec<Zone> = used.iter().map(|&i| zones[i].clone()).collect();
+            let mut again = pads_by_key(voice, &subset, &super::plan(voice, &subset));
+            again.sort();
+            assert_eq!(again, want_sorted, "{name}: plan of the downloaded subset");
+            checked += 1;
+        }
+        assert!(checked >= 4, "only {checked} zone-selection fixtures");
+    }
+
+    #[test]
+    fn sampled_pad_params_match_the_fixture() {
+        let f = fixture("sampled-params.json");
+        for (name, want) in f["voices"].as_object().unwrap_or_else(|| panic!("voices")) {
+            let voice: InstrumentVoice =
+                serde_json::from_value(serde_json::Value::String(name.clone()))
+                    .unwrap_or_else(|e| panic!("{e}"));
+            let mut z = Zone::basic("a", 0, 127, 60);
+            z.piece = (voice == InstrumentVoice::Drums).then_some(Some(0));
+            let plan = plan(voice, &[z]);
+            let params = plan.pads[0].params;
+            #[expect(clippy::cast_possible_truncation, reason = "test fixture values")]
+            let (attack, release) = (
+                want["attackMs"].as_f64().unwrap_or(-1.0) as f32,
+                want["releaseMs"].as_f64().unwrap_or(-1.0) as f32,
+            );
+            assert!((params.attack_ms - attack).abs() < 1e-6, "{name}: attack");
+            assert!(
+                (params.release_ms - release).abs() < 1e-6,
+                "{name}: release"
+            );
+        }
+    }
+
+    #[test]
+    fn a_loop_ending_after_the_zone_limit_is_kept_without_a_fade_dip() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let path = dir.path().join("pad.wav");
+        let sr = 8_000;
+        // 20 s of constant level, loop end at 16 s (past the 15 s melodic limit).
+        let level = 0.5f32;
+        let audio = AudioBuffer::from_mono(sr, vec![level; 20 * sr as usize]);
+        ssa_media::write_wav(&path, &audio, ssa_media::WavFormat::Float32)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let loop_end = 16 * sr as usize;
+        let decoded = decode_limited(&path, 0.0, MELODIC_ZONE_SECS, loop_end)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let fade = secs_to_frames(TRUNCATE_FADE_MS / 1_000.0, sr);
+        assert_eq!(decoded.frames(), loop_end + fade, "loop end plus the fade");
+        // No dip anywhere before the wrap point (the last frame of the loop included).
+        let dip = decoded.left[..loop_end]
+            .iter()
+            .chain(&decoded.right[..loop_end])
+            .fold(level, |m, v| m.min(*v));
+        assert!((dip - level).abs() < 1e-6, "dip to {dip} inside the loop");
+        // The tail after the loop still fades out.
+        assert!(decoded.left[loop_end + fade - 1].abs() < level * 0.01);
+        // The memory estimate keeps the same frames.
+        let estimate =
+            estimate_bytes(&path, MELODIC_ZONE_SECS, loop_end).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(estimate, decoded.frames() * BYTES_PER_FRAME);
+        // Without a loop, the 15 s cut still fades.
+        let plain =
+            decode_limited(&path, 0.0, MELODIC_ZONE_SECS, 0).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(plain.frames(), 15 * sr as usize);
+        assert!(plain.left[plain.frames() - fade] < level);
     }
 
     #[test]

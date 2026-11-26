@@ -72,6 +72,8 @@ export type AcervoInstrument = {
   velocityLayers: number;
   license: string;
   attribution: string | null;
+  /** Muda quando as zonas resolvidas podem mudar (SFZ, pack, família); servidores antigos não mandam. */
+  fingerprint?: string;
 };
 
 /** Peça de bateria deduzida pelo servidor (`family = drums`); null fora da bateria. */
@@ -111,6 +113,8 @@ export type AcervoInstrumentZones = {
   packId: string;
   zones: AcervoInstrumentZone[];
   warnings: string[];
+  /** O mesmo `fingerprint` de `/v1/instruments` (ausente em servidores antigos). */
+  fingerprint?: string;
 };
 
 const LOOP_MODES: readonly ZoneLoopMode[] = ['no_loop', 'one_shot', 'loop_continuous', 'loop_sustain'];
@@ -245,6 +249,7 @@ export function createAcervoClient(connection: AcervoConnection, fetchImpl: Fetc
       return {
         itemId: body.itemId ?? itemId, name: body.name ?? '', family: body.family ?? 'other', packId: body.packId ?? '',
         zones: (body.zones ?? []).map(normalizeZone), warnings: body.warnings ?? [],
+        ...(typeof body.fingerprint === 'string' && body.fingerprint ? { fingerprint: body.fingerprint } : {}),
       };
     },
     /** `POST /v1/imports` (multipart; só aparelhos do dono). */

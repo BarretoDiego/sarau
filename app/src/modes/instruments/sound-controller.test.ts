@@ -77,7 +77,8 @@ test('saved choices are restored in a new session without new downloads', async 
   const before = first.downloads.length;
   await controller.applySaved();
   assert.equal(first.downloads.length, before, 'no downloads the second time');
-  assert.equal(second.engine.getInstrumentVoice('steel')?.length, 16);
+  // 15 key ranges × the layer holding velocity 100 (notes 36–39 borrow the loud layer of 40–42, like the engine).
+  assert.equal(second.engine.getInstrumentVoice('steel')?.length, 15);
 });
 
 test('a strings choice moves voices and resets the previous Acervo voice', async () => {
@@ -110,6 +111,84 @@ test('a failed download keeps the current sound and allows a retry', async () =>
   fail = false;
   await controller.select('drums', option('drums', 'MuldjordKit'));
   assert.equal(controller.getState().prefs.choices.drums.source, 'acervo');
+});
+
+/** Cache cujos downloads só terminam quando o teste libera (`release`). */
+function gatedSetup() {
+  const engine = new DemoEngine({ intervalMs: 0, instrumentLoadMs: 0 });
+  const gates: (() => void)[] = [];
+  const cache = new InstrumentCache({
+    client: demoInstrumentClient,
+    download: (_u, _h, key) => new Promise(resolve => { gates.push(() => resolve(`/c/${key}`)); }),
+    store: memoryStore(),
+    concurrency: 2,
+  });
+  const controller = new SoundController({ engine, cache, client: demoInstrumentClient, access: 'demo', prefsStore: memoryStore(), catalogStore: memoryStore(), resolveLocal: async () => null, settleMs: 0 });
+  const release = () => gates.splice(0).forEach(open => open());
+  const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+  return { engine, controller, release, tick, gates };
+}
+
+test('cancel during a download leaves the card idle even if an in-flight blob finishes later', async () => {
+  const { controller, release, tick, gates } = gatedSetup();
+  await controller.init();
+  const install = controller.select('keys', option('keys', 'Piano'));
+  while (!gates.length) await tick();
+  assert.equal(controller.getState().items['demo-piano'].state, 'downloading');
+  controller.cancel('keys');
+  // One in-flight blob finishes right away, the other only after the card could have gone idle.
+  gates.shift()!();
+  for (let i = 0; i < 5; i++) await tick();
+  release();
+  await install;
+  for (let i = 0; i < 5; i++) await tick();
+  assert.equal(controller.getState().jobs.keys, null);
+  assert.equal(controller.getState().items['demo-piano'].state, 'idle', 'not stuck in "baixando"');
+  assert.equal(controller.getState().prefs.choices.keys.source, 'synth');
+});
+
+test('switching A→B on the same slot keeps B\'s job and progress visible', async () => {
+  const { controller, engine, release, tick, gates } = gatedSetup();
+  await controller.init();
+  const first = controller.select('keys', option('keys', 'Piano'));
+  while (!gates.length) await tick();
+  const second = controller.select('keys', option('keys', 'Sax Tenor'));
+  // A's in-flight downloads finish after the switch; A then rejects as cancelled.
+  release();
+  await first;
+  await tick();
+  const job = controller.getState().jobs.keys;
+  assert.equal(job?.optionId, 'acervo:demo-sax', 'A\'s cancel must not clear B\'s job');
+  assert.equal(controller.getState().items['demo-sax'].state, 'downloading');
+  assert.notEqual(controller.getState().items['demo-piano'].state, 'downloading');
+  while (controller.getState().jobs.keys?.phase === 'download') {
+    release();
+    await tick();
+  }
+  await second;
+  assert.equal(controller.getState().prefs.choices.keys.itemId, 'demo-sax');
+  assert.ok(engine.getInstrumentVoice('piano'));
+});
+
+test('the stored and the refreshed catalog hand instrument fingerprints to the cache', async () => {
+  const engine = new DemoEngine({ intervalMs: 0, instrumentLoadMs: 0 });
+  const seen: string[] = [];
+  class SpyCache extends InstrumentCache {
+    override observeCatalog(instruments: Parameters<InstrumentCache['observeCatalog']>[0]) {
+      instruments.forEach(i => seen.push(`${i.itemId}:${i.fingerprint}`));
+      super.observeCatalog(instruments);
+    }
+  }
+  const cache = new SpyCache({ client: demoInstrumentClient, download: async (_u, _h, key) => `/c/${key}`, store: memoryStore() });
+  const piano = { ...DEMO_ACERVO_INSTRUMENTS[0], fingerprint: 'f1' };
+  const client = { ...demoInstrumentClient, listInstruments: async () => [{ ...piano, fingerprint: 'f2' }] };
+  const controller = new SoundController({
+    engine, cache, client, access: 'paired', prefsStore: memoryStore(), catalogStore: memoryStore(JSON.stringify([piano])),
+    resolveLocal: async () => null, settleMs: 0,
+  });
+  await controller.init();
+  await controller.refreshCatalog();
+  assert.deepEqual(seen, ['demo-piano:f1', 'demo-piano:f2']);
 });
 
 test('custom drum pieces persist, survive a kit change and can be restored', async () => {

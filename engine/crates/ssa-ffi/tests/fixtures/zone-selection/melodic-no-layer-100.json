@@ -1,0 +1,15 @@
+{
+  "description": "Nenhuma camada contém a velocidade 100: vale a de maior hivel. Notas sem zona usam a raiz mais próxima; no empate de distância (58), ganha a camada de maior posto.",
+  "voice": "piano",
+  "zones": [
+    { "id": "lowA", "lokey": 36, "hikey": 55, "rootKey": 50, "lovel": 1, "hivel": 64 },
+    { "id": "lowB", "lokey": 36, "hikey": 55, "rootKey": 50, "lovel": 65, "hivel": 99 },
+    { "id": "hiSoft", "lokey": 60, "hikey": 83, "rootKey": 66, "lovel": 1, "hivel": 40 },
+    { "id": "hiMid", "lokey": 60, "hikey": 83, "rootKey": 66, "lovel": 41, "hivel": 90 },
+    { "id": "hiLoud", "lokey": 60, "hikey": 83, "rootKey": 66, "lovel": 111, "hivel": 127 }
+  ],
+  "expected": {
+    "pads": { "36-57": ["lowB"], "58-83": ["hiLoud"] },
+    "played": ["lowB", "hiLoud"]
+  }
+}

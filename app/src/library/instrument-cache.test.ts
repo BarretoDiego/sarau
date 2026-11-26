@@ -106,6 +106,121 @@ test('cancel stops scheduling new downloads', async () => {
   void env;
 });
 
+test('cancel waits for in-flight downloads, reports nothing after it, and keeps what finished', async () => {
+  const shas = ['a', 'b', 'c', 'd', 'e', 'f'];
+  const zones = shas.map((sha, i) => zone(sha, 36 + i * 3));
+  const finished: string[] = [];
+  const downloaded: string[] = [];
+  const cache = new InstrumentCache({
+    client: { listInstruments: async () => [], instrumentZones: async () => ({ itemId: 'x', name: 'x', family: 'keys', packId: 'p', zones, warnings: [] }), blobUrl: sha => sha, headers: () => ({}) },
+    // Different lengths: one worker finishes (after the cancel) long before the other.
+    download: async sha => {
+      downloaded.push(sha);
+      await new Promise(resolve => setTimeout(resolve, sha === 'a' ? 10 : 40));
+      finished.push(sha);
+      return `/c/${sha}`;
+    },
+    store: { load: async () => null, save: async () => {} },
+    concurrency: 2,
+  });
+  const controller = new AbortController();
+  const progress: number[] = [];
+  const job = cache.prepare('x', { signal: controller.signal, onProgress: p => progress.push(p.done) });
+  setTimeout(() => controller.abort(), 5);
+  await assert.rejects(job, (error: Error) => error.name === 'AbortError');
+  assert.deepEqual(finished.sort(), ['a', 'b'], 'the rejection waits for both in-flight downloads');
+  const progressAtReject = progress.length;
+  await new Promise(resolve => setTimeout(resolve, 60));
+  assert.deepEqual(progress, [0], 'no progress after the cancel');
+  assert.equal(progress.length, progressAtReject);
+  // What finished during the cancel is in the index: the retry downloads only the rest.
+  await cache.prepare('x');
+  assert.deepEqual(downloaded.sort(), shas);
+});
+
+/** Servidor simulado com zonas, fingerprint e blobs que podem mudar (ou ficar fora do ar). */
+function revisedServer(initial: { zones: AcervoInstrumentZone[]; fingerprint?: string }) {
+  const server = { ...initial, offline: false, blobs: new Set(initial.zones.map(z => z.sha256)) };
+  const zoneCalls: string[] = [];
+  const downloads: string[] = [];
+  let saved: string | null = null;
+  const client = {
+    listInstruments: async () => [],
+    instrumentZones: async (itemId: string) => {
+      zoneCalls.push(itemId);
+      if (server.offline) throw new Error('Network request failed');
+      return { itemId, name: 'Piano', family: 'keys' as const, packId: 'p', zones: server.zones, warnings: [], ...(server.fingerprint ? { fingerprint: server.fingerprint } : {}) };
+    },
+    blobUrl: (sha: string) => sha,
+    headers: () => ({}),
+  };
+  const make = () => new InstrumentCache({
+    client,
+    download: async sha => {
+      downloads.push(sha);
+      if (server.offline) throw new Error('download failed: -1009');
+      if (!server.blobs.has(sha)) throw new Error('download failed: HTTP 404');
+      return `/c/${sha}`;
+    },
+    store: { load: async () => saved, save: async (value: string) => { saved = value; } },
+  });
+  return { server, zoneCalls, downloads, make };
+}
+
+test('cached zones are refetched when the catalog fingerprint changes, and offline the index still plays', async () => {
+  const env = revisedServer({ zones: [zone('a', 60)], fingerprint: 'f1' });
+  const cache = env.make();
+  cache.observeCatalog([{ itemId: 'piano', fingerprint: 'f1' }]);
+  await cache.prepare('piano');
+  await cache.prepare('piano');
+  assert.equal(env.zoneCalls.length, 1, 'same fingerprint: the index is enough');
+
+  // The SFZ changed on the server: new sample, new fingerprint in the catalog.
+  env.server.zones = [zone('b', 60)];
+  env.server.fingerprint = 'f2';
+  env.server.blobs.add('b');
+  cache.observeCatalog([{ itemId: 'piano', fingerprint: 'f2' }]);
+  const revised = await cache.prepare('piano');
+  assert.equal(env.zoneCalls.length, 2);
+  assert.equal(revised.zones[0].path, '/c/b');
+  await cache.flush();
+
+  // A new session remembers the fingerprint of the stored zones.
+  const next = env.make();
+  next.observeCatalog([{ itemId: 'piano', fingerprint: 'f2' }]);
+  assert.equal((await next.prepare('piano')).zones[0].path, '/c/b');
+  assert.equal(env.zoneCalls.length, 2);
+
+  // Offline with a newer fingerprint: the index keeps playing.
+  env.server.offline = true;
+  next.observeCatalog([{ itemId: 'piano', fingerprint: 'f3' }]);
+  const offline = await next.prepare('piano');
+  assert.equal(offline.zones[0].path, '/c/b');
+  assert.equal(offline.fromCache, true);
+});
+
+test('a missing blob (404) marks the zones stale and refetches them once before failing', async () => {
+  const env = revisedServer({ zones: [zone('old', 60)] });
+  const cache = env.make();
+  // Zones known from an earlier look (card size), blob not downloaded yet; then the server replaced the sample.
+  await cache.describe('piano');
+  env.server.zones = [zone('new', 60)];
+  env.server.blobs = new Set(['new']);
+  const result = await cache.prepare('piano');
+  assert.equal(result.zones[0].path, '/c/new');
+  assert.deepEqual(env.downloads, ['old', 'new']);
+  assert.equal(env.zoneCalls.length, 2, 'one refetch');
+
+  // The server still lists a blob it does not have: exactly one refetch, then the 404 surfaces.
+  const broken = revisedServer({ zones: [zone('gone', 60)] });
+  broken.server.blobs.clear();
+  const other = broken.make();
+  await other.describe('piano');
+  await assert.rejects(other.prepare('piano'), /HTTP 404/);
+  assert.equal(broken.zoneCalls.length, 2);
+  assert.deepEqual(broken.downloads, ['gone', 'gone']);
+});
+
 test('files cleared by the system are downloaded again', async () => {
   const env = setup([zone('a', 36)]);
   let present = true;
@@ -166,7 +281,7 @@ test('melodic selection keeps round-robin siblings and the nearest root for unco
   assert.deepEqual(selectPlayedZones(zones, 'melodic').map(z => z.sha256), ['a1', 'a2', 'hi']);
 });
 
-test('drum selection: per app piece, two velocity layers with round-robin, from the server piece', async () => {
+test('drum selection: per app piece, the engine layer (holds 100) with round-robin, from the server piece', async () => {
   const { selectPlayedZones } = await import('./instrument-cache.ts');
   const kit = [];
   // MuldjordKit-like: kick on 48/49 (two articulations), snare 50, hats 52/53, crash 58; 8 layers × 3 RR each.
@@ -182,10 +297,10 @@ test('drum selection: per app piece, two velocity layers with round-robin, from 
     }
   }
   const played = selectPlayedZones(kit, 'drums');
-  // kick (key 48 only), snare, closed hat, open hat, crash: 2 layers × 3 RR each = 30; ride is not an app piece.
-  assert.equal(played.length, 30);
+  // kick (first listed key, 48), snare, closed hat, open hat, crash: 1 layer × 3 RR each = 15; ride is not an app piece.
+  assert.equal(played.length, 15);
   assert.ok(played.every(z => z.lokey !== 49 && z.piece !== 'ride'));
-  assert.deepEqual([...new Set(played.filter(z => z.piece === 'snare').map(z => z.lovel))], [65, 113]);
+  assert.deepEqual([...new Set(played.map(z => z.lovel))], [97], 'the 97–112 layer holds velocity 100');
 });
 
 test('drum selection falls back to the GM map when the server sends no piece', async () => {
@@ -201,4 +316,46 @@ test('prepare passes round-robin and loop fields through to the engine zones', a
     path: '/cache/a.flac', lokey: 60, hikey: 62, rootKey: 61, lovel: 1, hivel: 127, tuneCents: 0, gainDb: 0,
     piece: null, seqPosition: 2, seqLength: 3, randLo: 0.2, randHi: 0.6, loopMode: 'loop_sustain', loopStart: 10, loopEnd: 900,
   });
+});
+
+// ----- casos compartilhados com o motor (`engine/crates/ssa-ffi/tests/fixtures/zone-selection`) -----
+
+type FixtureZone = Partial<AcervoInstrumentZone> & { id: string };
+type SelectionFixture = {
+  voice: string;
+  zones: FixtureZone[];
+  expected?: { pads: Record<string, string[]>; played: string[]; synthDrums?: string[] };
+};
+const FIXTURES = new URL('../../../engine/crates/ssa-ffi/tests/fixtures/zone-selection/', import.meta.url);
+
+async function selectionFixtures(): Promise<[string, SelectionFixture][]> {
+  const { readdir, readFile } = await import('node:fs/promises');
+  const names = (await readdir(FIXTURES)).filter(name => name.endsWith('.json')).sort();
+  const all = await Promise.all(names.map(async name => [name, JSON.parse(await readFile(new URL(name, FIXTURES), 'utf8'))] as [string, SelectionFixture]));
+  return all.filter(([, fixture]) => fixture.expected);
+}
+
+test('zone selection matches the engine plan on the shared fixtures', async () => {
+  const { selectPlayedZones } = await import('./instrument-cache.ts');
+  const { planVoiceZones, DRUM_PIECE_NAMES, FIRST_MELODIC_NOTE } = await import('../engine/instrument-params.ts');
+  const { normalizeZone } = await import('./acervo.ts');
+  const fixtures = await selectionFixtures();
+  assert.ok(fixtures.length >= 4);
+  for (const [name, fixture] of fixtures) {
+    const drums = fixture.voice === 'drums';
+    const zones = fixture.zones.map(({ id, ...rest }) => normalizeZone({ ...rest, itemId: id, sha256: id }));
+    const expected = fixture.expected!;
+    assert.deepEqual(selectPlayedZones(zones, drums ? 'drums' : 'melodic').map(z => z.sha256), expected.played, `${name}: played`);
+    const plan = planVoiceZones(drums, zones);
+    const want: Record<string, string[]> = {};
+    for (const [key, ids] of Object.entries(expected.pads)) {
+      if (drums) { want[key] = ids; continue; }
+      const [lo, hi] = key.split('-').map(Number);
+      for (let note = lo; note <= hi; note++) want[note] = ids;
+    }
+    const got: Record<string, string[]> = {};
+    for (const pad of plan.pads) got[drums ? DRUM_PIECE_NAMES[pad.slot] : FIRST_MELODIC_NOTE + pad.slot] = pad.zones.map(i => zones[i].sha256);
+    assert.deepEqual(got, want, `${name}: pads`);
+    if (drums) assert.deepEqual(plan.synthDrums.map(i => DRUM_PIECE_NAMES[i]), expected.synthDrums, `${name}: synth drums`);
+  }
 });

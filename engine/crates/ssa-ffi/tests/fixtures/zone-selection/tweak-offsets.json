@@ -1,0 +1,9 @@
+{
+  "description": "Ajuste de Som numa voz do Acervo: o app manda só os deslocamentos do usuário. A zona 36–38 (raiz 37, −6 dB) já tem +1 semitom e −6 dB na amostra da nota 38; o pad recebe ganho 0,8 e pitch 0.",
+  "voice": "piano",
+  "zone": { "lokey": 36, "hikey": 38, "rootKey": 37, "lovel": 1, "hivel": 127, "tuneCents": 0, "gainDb": -6 },
+  "tweak": { "volume": 0.8, "attackMs": null, "releaseMs": null },
+  "note": 38,
+  "pad": 146,
+  "setPadParams": { "gain": 0.8, "pitchSemitones": 0, "pan": 0, "chokeGroup": 0, "mode": "gate", "attackMs": 1, "releaseMs": 300 }
+}

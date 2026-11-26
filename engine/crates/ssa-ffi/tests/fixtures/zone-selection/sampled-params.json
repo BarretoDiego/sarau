@@ -1,0 +1,12 @@
+{
+  "description": "Ataque e liberação de base dos pads com amostras do Acervo (plano do motor). O app reenvia estes valores quando o ajuste do usuário não os muda.",
+  "voices": {
+    "piano": { "attackMs": 1, "releaseMs": 300 },
+    "nylon": { "attackMs": 1, "releaseMs": 280 },
+    "steel": { "attackMs": 1, "releaseMs": 300 },
+    "electric": { "attackMs": 1, "releaseMs": 300 },
+    "bass": { "attackMs": 1, "releaseMs": 250 },
+    "strings": { "attackMs": 1, "releaseMs": 400 },
+    "drums": { "attackMs": 0.2, "releaseMs": 40 }
+  }
+}
