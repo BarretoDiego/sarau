@@ -220,6 +220,59 @@ pub fn enqueue_analysis(
     Ok(id)
 }
 
+// ---- When BPM and key are shown --------------------------------------------------------------
+//
+// The analyser returns a tempo and a key for almost every file, including one-shots and ambiences
+// (a piano note "at 180 BPM", a lake "at 115.6 BPM"). The catalogue only exposes them, and only
+// lets the BPM/key filters match them, when the material is musical (a loop, or a sample of at
+// least 4 s) and the analyser is confident. Thresholds come from the homelab library (2026-11-26,
+// 2 824 analysed items): real rhythmic loops have beatgrid confidence ≥ 0.509, ambience loops
+// ≤ 0.332 and no one-shot reaches 0.6 (max 0.546); key confidence is unimodal, so 0.7 keeps the
+// top ~30 % (pitched, sustained material) and drops noisy guesses on drums and ambiences.
+
+/// Beatgrid confidence a loop needs for its BPM to be shown (gap between 0.33 and 0.51 in the data).
+pub const LOOP_BPM_MIN_CONFIDENCE: f64 = 0.45;
+/// Beatgrid confidence a long sample (not tagged as loop) needs for its BPM to be shown.
+pub const SAMPLE_BPM_MIN_CONFIDENCE: f64 = 0.6;
+/// Key confidence needed for the key to be shown or matched.
+pub const KEY_MIN_CONFIDENCE: f64 = 0.7;
+/// Shorter samples are one-shots: no tempo nor key.
+pub const MIN_MUSICAL_DURATION_MS: i64 = 4000;
+
+fn long_sample(item_type: &str, duration_ms: Option<i64>) -> bool {
+    item_type == "sample" && duration_ms.unwrap_or(0) >= MIN_MUSICAL_DURATION_MS
+}
+
+/// Whether the detected BPM of an item is reliable enough to show and filter on.
+pub fn bpm_visible(item_type: &str, duration_ms: Option<i64>, confidence: Option<f64>) -> bool {
+    let confidence = confidence.unwrap_or(0.0);
+    (item_type == "loop" && confidence >= LOOP_BPM_MIN_CONFIDENCE)
+        || (long_sample(item_type, duration_ms) && confidence >= SAMPLE_BPM_MIN_CONFIDENCE)
+}
+
+/// Whether the detected key of an item is reliable enough to show and filter on.
+pub fn key_visible(item_type: &str, duration_ms: Option<i64>, confidence: Option<f64>) -> bool {
+    (item_type == "loop" || long_sample(item_type, duration_ms))
+        && confidence.unwrap_or(0.0) >= KEY_MIN_CONFIDENCE
+}
+
+/// SQL expression (alias `i`) equal to the BPM when [`bpm_visible`], else NULL.
+pub fn visible_bpm_sql() -> String {
+    format!(
+        "(CASE WHEN i.bpm IS NOT NULL AND ((i.type = 'loop' AND COALESCE(i.bpm_confidence, 0) >= {LOOP_BPM_MIN_CONFIDENCE})
+           OR (i.type = 'sample' AND COALESCE(i.duration_ms, 0) >= {MIN_MUSICAL_DURATION_MS}
+               AND COALESCE(i.bpm_confidence, 0) >= {SAMPLE_BPM_MIN_CONFIDENCE})) THEN i.bpm END)"
+    )
+}
+
+/// SQL condition (alias `i`) true when [`key_visible`].
+pub fn key_visible_sql() -> String {
+    format!(
+        "(COALESCE(i.key_confidence, 0) >= {KEY_MIN_CONFIDENCE}
+          AND (i.type = 'loop' OR (i.type = 'sample' AND COALESCE(i.duration_ms, 0) >= {MIN_MUSICAL_DURATION_MS})))"
+    )
+}
+
 /// Column list matching [`item_json`]. `p` is the joined pack.
 pub const ITEM_COLUMNS: &str = "i.id, i.pack_id, i.type, i.name, i.path, i.sha256, i.size, i.container,
     i.analysis_status, i.analysis_error, i.duration_ms, i.sample_rate, i.channels, i.bpm, i.bpm_confidence,
@@ -238,15 +291,25 @@ pub fn item_json(r: &Row<'_>) -> rusqlite::Result<Value> {
     let warnings: String = r.get(23)?;
     let warnings: Value = serde_json::from_str(&warnings).unwrap_or_else(|_| json!([]));
     let status: String = r.get(8)?;
+    let item_type: String = r.get(2)?;
+    let duration_ms: Option<i64> = r.get(10)?;
+    let bpm_confidence: Option<f64> = r.get(14)?;
+    let key_confidence: Option<f64> = r.get(18)?;
+    // BPM/key only when musical and confident (see `bpm_visible`); the confidences always go out.
+    let show_bpm = bpm_visible(&item_type, duration_ms, bpm_confidence);
+    let show_key = key_visible(&item_type, duration_ms, key_confidence);
+    let keyed = |idx: usize| -> rusqlite::Result<Option<String>> {
+        Ok(if show_key { r.get(idx)? } else { None })
+    };
     let analysis = json!({
         "status": status,
         "error": r.get::<_, Option<String>>(9)?,
-        "bpm": r.get::<_, Option<f64>>(13)?,
-        "bpmConfidence": r.get::<_, Option<f64>>(14)?,
-        "key": r.get::<_, Option<String>>(15)?,
-        "scale": r.get::<_, Option<String>>(16)?,
-        "camelot": r.get::<_, Option<String>>(17)?,
-        "keyConfidence": r.get::<_, Option<f64>>(18)?,
+        "bpm": if show_bpm { r.get::<_, Option<f64>>(13)? } else { None },
+        "bpmConfidence": bpm_confidence,
+        "key": keyed(15)?,
+        "scale": keyed(16)?,
+        "camelot": keyed(17)?,
+        "keyConfidence": key_confidence,
         "lufs": r.get::<_, Option<f64>>(19)?,
         "truePeakDbtp": r.get::<_, Option<f64>>(20)?,
         "analyzer": r.get::<_, Option<String>>(21)?,
@@ -254,7 +317,7 @@ pub fn item_json(r: &Row<'_>) -> rusqlite::Result<Value> {
     Ok(json!({
         "id": r.get::<_, String>(0)?,
         "packId": r.get::<_, String>(1)?,
-        "type": r.get::<_, String>(2)?,
+        "type": item_type,
         "name": r.get::<_, String>(3)?,
         "path": r.get::<_, String>(4)?,
         "sha256": r.get::<_, String>(5)?,
@@ -263,7 +326,7 @@ pub fn item_json(r: &Row<'_>) -> rusqlite::Result<Value> {
             "container": r.get::<_, Option<String>>(7)?,
             "sampleRate": r.get::<_, Option<i64>>(11)?,
             "channels": r.get::<_, Option<i64>>(12)?,
-            "durationMs": r.get::<_, Option<i64>>(10)?,
+            "durationMs": duration_ms,
         },
         "analysis": analysis,
         "tags": tags,
@@ -320,5 +383,90 @@ mod tests {
         );
         assert_eq!(classify("__MACOSX/Drums/._kick.wav"), None);
         assert_eq!(classify("README.txt"), None);
+    }
+
+    #[test]
+    fn bpm_and_key_should_only_be_visible_on_confident_musical_items() {
+        // Real cases from the homelab library.
+        assert!(
+            bpm_visible("loop", Some(10_000), Some(0.966)),
+            "Copper Step drums"
+        );
+        assert!(
+            bpm_visible("loop", Some(14_800), Some(0.509)),
+            "weakest real loop"
+        );
+        assert!(
+            !bpm_visible("loop", Some(45_000), Some(0.0)),
+            "lake ambience"
+        );
+        assert!(
+            !bpm_visible("loop", Some(45_000), Some(0.332)),
+            "water lapping"
+        );
+        assert!(
+            !bpm_visible("sample", Some(9_200), Some(0.0)),
+            "piano note A0"
+        );
+        assert!(
+            !bpm_visible("sample", Some(11_000), Some(0.546)),
+            "running shoes"
+        );
+        assert!(bpm_visible("sample", Some(8_000), Some(0.9)));
+        assert!(!bpm_visible("sample", Some(3_900), Some(0.99)), "one-shot");
+        assert!(!bpm_visible("ir", Some(8_000), Some(0.99)));
+        assert!(!bpm_visible("loop", None, None));
+
+        assert!(key_visible("loop", Some(10_000), Some(0.954)));
+        assert!(
+            !key_visible("loop", Some(10_000), Some(0.48)),
+            "drum loop key guess"
+        );
+        assert!(
+            !key_visible("sample", Some(2_000), Some(0.95)),
+            "short one-shot"
+        );
+        assert!(key_visible("sample", Some(9_200), Some(0.932)));
+        assert!(!key_visible("ir", Some(9_200), Some(0.99)));
+    }
+
+    #[test]
+    fn visibility_sql_should_agree_with_the_rust_rules() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE items (type TEXT, duration_ms INTEGER, bpm REAL, bpm_confidence REAL, key_confidence REAL);",
+        )
+        .unwrap();
+        let types = ["loop", "sample", "ir"];
+        let durations = [None, Some(1_000), Some(3_999), Some(4_000), Some(60_000)];
+        let confidences = [
+            None,
+            Some(0.0),
+            Some(0.44),
+            Some(0.45),
+            Some(0.59),
+            Some(0.6),
+            Some(0.69),
+            Some(0.7),
+            Some(1.0),
+        ];
+        let bpm_sql = format!("SELECT {} IS NOT NULL FROM items i", visible_bpm_sql());
+        let key_sql = format!("SELECT {} FROM items i", key_visible_sql());
+        for t in types {
+            for d in durations {
+                for c in confidences {
+                    conn.execute("DELETE FROM items", []).unwrap();
+                    conn.execute(
+                        "INSERT INTO items VALUES (?1, ?2, 120.0, ?3, ?3)",
+                        rusqlite::params![t, d, c],
+                    )
+                    .unwrap();
+                    let sql_bpm: bool = conn.query_row(&bpm_sql, [], |r| r.get(0)).unwrap();
+                    let sql_key: bool = conn.query_row(&key_sql, [], |r| r.get(0)).unwrap();
+                    assert_eq!(sql_bpm, bpm_visible(t, d, c), "bpm {t} {d:?} {c:?}");
+                    assert_eq!(sql_key, key_visible(t, d, c), "key {t} {d:?} {c:?}");
+                }
+            }
+        }
     }
 }

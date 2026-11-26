@@ -1,18 +1,24 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { trackKey } from '../../library/browser-model';
-import { listDeviceTracks, pickDeviceAudio, removeDeviceTrack } from '../../library/device-files';
+import { listDeviceTracks, listRecordingTracks, pickDeviceAudio, removeDeviceTrack } from '../../library/device-files';
 import { useLibrary } from '../../library/provider';
 import type { LibraryTrack } from '../../library/types';
 import { usePalette } from '../../vendor/vitrola/primitives';
 import { AcervoImport } from '../acervo-import';
+import { useMasterRecording } from '../record-button';
 import { SarauIcon } from '../icons';
 import type { useLibraryPreview } from './hooks';
 import { ActionButton, libraryStyles, SectionHeader, StatusBlock, TrackRow, type PickTarget } from './parts';
 
 type Preview = ReturnType<typeof useLibraryPreview>;
 
-/** "Neste aparelho": escolhe arquivos de áudio do sistema, usa direto e, se quiser, envia ao Acervo. */
+type Row = { type: 'header'; id: string; title: string; detail: string } | { type: 'track'; id: string; track: LibraryTrack };
+
+/**
+ * "Neste aparelho": arquivos de áudio escolhidos no sistema e as Gravações do Sarau (botão Gravar),
+ * para usar direto como sample ou faixa e, se quiser, enviar ao Acervo.
+ */
 export function DeviceView({ targets, onPick, preview, onImported }: {
   targets: PickTarget[]; onPick: (track: LibraryTrack, targetId: string) => void; preview: Preview; onImported: (packId?: string) => void;
 }) {
@@ -22,6 +28,18 @@ export function DeviceView({ targets, onPick, preview, onImported }: {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [importing, setImporting] = useState<LibraryTrack | null>(null);
+  const recordingPath = useMasterRecording()?.path ?? null;
+  const [recordings, setRecordings] = useState<LibraryTrack[]>(() => listRecordingTracks(recordingPath));
+  // Uma gravação que termina com a biblioteca aberta aparece na hora.
+  useEffect(() => { setRecordings(listRecordingTracks(recordingPath)); }, [recordingPath]);
+
+  const rows = useMemo<Row[]>(() => [
+    ...(tracks.length ? [{ type: 'header' as const, id: 'h:files', title: 'Arquivos neste aparelho', detail: `${tracks.length} ${tracks.length === 1 ? 'arquivo' : 'arquivos'}` }] : []),
+    ...tracks.map(track => ({ type: 'track' as const, id: trackKey(track), track })),
+    ...(recordings.length ? [{ type: 'header' as const, id: 'h:recordings', title: 'Gravações do Sarau',
+      detail: `${recordings.length} ${recordings.length === 1 ? 'gravação' : 'gravações'} · use como sample ou faixa` }] : []),
+    ...recordings.map(track => ({ type: 'track' as const, id: trackKey(track), track })),
+  ], [tracks, recordings]);
 
   const pick = useCallback(() => {
     setBusy(true);
@@ -51,7 +69,7 @@ export function DeviceView({ targets, onPick, preview, onImported }: {
   }
 
   const canSend = library.canImport;
-  const renderItem = ({ item }: { item: LibraryTrack }) => (
+  const renderTrack = (item: LibraryTrack) => (
     <TrackRow track={item} targets={targets} onPick={onPick} preview={preview.statusOf(item)}
       onPreview={preview.available ? preview.toggle : undefined}
       extra={<View style={styles.extra}>
@@ -59,10 +77,11 @@ export function DeviceView({ targets, onPick, preview, onImported }: {
           style={({ pressed }) => [styles.icon, { opacity: pressed ? 0.6 : 1 }]}>
           <SarauIcon name="server" size={18} color={theme.accent} />
         </Pressable> : null}
-        <Pressable accessibilityRole="button" accessibilityLabel={`Remover da lista: ${item.title}`} onPress={() => remove(item)}
+        {/* Gravações se apagam em Ajustes → Gravações; aqui só os arquivos copiados saem da lista. */}
+        {item.recording ? null : <Pressable accessibilityRole="button" accessibilityLabel={`Remover da lista: ${item.title}`} onPress={() => remove(item)}
           style={({ pressed }) => [styles.icon, { opacity: pressed ? 0.6 : 1 }]}>
           <SarauIcon name="trash" size={18} color={theme.muted} />
-        </Pressable>
+        </Pressable>}
       </View>} />
   );
 
@@ -76,10 +95,10 @@ export function DeviceView({ targets, onPick, preview, onImported }: {
         </Text>
         {notice ? <Text accessibilityLiveRegion="polite" style={[styles.hint, { color: theme.ink }]}>{notice}</Text> : null}
       </View>
-      <FlatList data={tracks} keyExtractor={trackKey} renderItem={renderItem} keyboardShouldPersistTaps="handled"
-        ListHeaderComponent={tracks.length ? <SectionHeader title="Arquivos neste aparelho" detail={`${tracks.length} ${tracks.length === 1 ? 'arquivo' : 'arquivos'}`} /> : undefined}
+      <FlatList data={rows} keyExtractor={row => row.id} keyboardShouldPersistTaps="handled"
+        renderItem={({ item: row }) => row.type === 'header' ? <SectionHeader title={row.title} detail={row.detail} /> : renderTrack(row.track)}
         ListEmptyComponent={<StatusBlock icon="waveform" title="Nenhum arquivo ainda"
-          message="Escolha um sample, loop ou faixa gravada no aparelho (Arquivos, Drive, Downloads…)." />} />
+          message="Escolha um sample, loop ou faixa salva no aparelho (Arquivos, Drive, Downloads…). O que você gravar no Sarau também aparece aqui." />} />
     </View>
   );
 }

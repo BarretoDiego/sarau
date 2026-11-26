@@ -2,6 +2,7 @@
  * Cliente do servidor Sarau (Acervo de sons, docs/creative/sound-library.md §5).
  * Autenticação: token por aparelho do Pairing v2 em `Authorization: Bearer` (nunca na query).
  */
+import { failureMessage, httpFailureKind, NetworkFailure, withRetry, type FailureKind, type RetryOptions } from './net-errors.ts';
 import type { LibraryCatalogItemType, LibraryItemFilter } from './types';
 
 export const SUITE_MANIFEST_PATH = '/.well-known/suite-service.json';
@@ -37,7 +38,14 @@ export type AcervoItem = {
   sha256?: string;
   size?: number;
   format?: { container?: string | null; durationMs?: number | null; sampleRate?: number | null; channels?: number | null };
-  analysis?: { bpm?: number | null; key?: string | null; scale?: string | null; camelot?: string | null };
+  /**
+   * BPM e tom só vêm quando o servidor confia neles (loops e sons longos com análise confiável);
+   * as confianças vêm sempre (servidores antigos mandam BPM/tom de tudo).
+   */
+  analysis?: {
+    bpm?: number | null; bpmConfidence?: number | null;
+    key?: string | null; scale?: string | null; camelot?: string | null; keyConfidence?: number | null;
+  };
   tags?: string[];
 };
 
@@ -135,15 +143,17 @@ export function normalizeZone(zone: Partial<AcervoInstrumentZone> & { itemId: st
   };
 }
 
-/** Falha HTTP do servidor Sarau, com o status para quem precisa distinguir 404/422. */
-export class AcervoHttpError extends Error {
+/** Falha do servidor Sarau, com o status HTTP (0 sem resposta) para quem precisa distinguir 404/422. */
+export class AcervoHttpError extends NetworkFailure {
   readonly status: number;
 
-  constructor(message: string, status: number) {
-    super(message);
+  constructor(message: string, status: number, kind: FailureKind = status ? httpFailureKind(status) : 'unreachable') {
+    super(message, kind);
     this.status = status;
   }
 }
+
+const SERVICE = 'O servidor Sarau';
 
 type Query = Record<string, string | number | undefined>;
 export type ItemQuery = {
@@ -160,7 +170,9 @@ export type ItemQuery = {
   limit?: number;
   cursor?: string;
 };
-type ItemPage = { items?: AcervoItem[]; nextCursor?: string | null };
+/** Como o servidor entendeu `q` (`loop 120` → `loop` + 115,2–124,8 BPM). */
+export type AcervoQueryEcho = { text?: string; bpmMin?: number | null; bpmMax?: number | null; strict?: boolean };
+type ItemPage = { items?: AcervoItem[]; nextCursor?: string | null; countsByType?: PackCounts; query?: AcervoQueryEcho };
 type PackPage = { packs?: AcervoPack[]; items?: AcervoPack[]; nextCursor?: string | null };
 
 export function acervoUrl(baseUrl: string, path: string, query: Query = {}): string {
@@ -189,21 +201,31 @@ export function toCamelot(key?: string, scale?: string): string {
 
 type FetchLike = (url: string, init?: { headers?: Record<string, string>; signal?: AbortSignal }) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
 
-export function createAcervoClient(connection: AcervoConnection, fetchImpl: FetchLike = fetch as unknown as FetchLike) {
-  async function get<T>(path: string, query: Query = {}): Promise<T> {
+export type AcervoClientOptions = RetryOptions & { timeoutMs?: number };
+
+export function createAcervoClient(connection: AcervoConnection, fetchImpl: FetchLike = fetch as unknown as FetchLike, options: AcervoClientOptions = {}) {
+  async function once<T>(path: string, query: Query): Promise<T> {
+    const url = acervoUrl(connection.baseUrl, path, query);
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12_000);
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, options.timeoutMs ?? 12_000);
     try {
-      const response = await fetchImpl(acervoUrl(connection.baseUrl, path, query), { headers: authHeaders(connection), signal: controller.signal });
-      if (response.status === 401 || response.status === 403) throw new AcervoHttpError('O servidor Sarau recusou o acesso. Pareie de novo.', response.status);
-      if (!response.ok) throw new AcervoHttpError(`O servidor Sarau respondeu HTTP ${response.status}.`, response.status);
+      const response = await fetchImpl(url, { headers: authHeaders(connection), signal: controller.signal });
+      if (!response.ok) {
+        const kind = httpFailureKind(response.status);
+        throw new AcervoHttpError(failureMessage(SERVICE, kind, response.status), response.status, kind);
+      }
       return (await response.json()) as T;
     } catch (error) {
-      throw error instanceof Error && error.message.startsWith('O servidor Sarau') ? error : new Error('Servidor Sarau sem resposta.');
+      if (error instanceof AcervoHttpError) throw error;
+      const kind = timedOut ? 'timeout' : 'unreachable';
+      throw new AcervoHttpError(failureMessage(SERVICE, kind), 0, kind);
     } finally {
       clearTimeout(timer);
     }
   }
+  /** Leituras repetem sozinhas nas falhas passageiras (servidor ocupado, tempo esgotado). */
+  const get = <T,>(path: string, query: Query = {}) => withRetry(() => once<T>(path, query), options);
   const packPage = async (query: { q?: string; cursor?: string; limit?: number } = {}) => {
     const page = await get<PackPage>('/v1/packs', query);
     return { packs: page.packs ?? page.items ?? [], nextCursor: page.nextCursor || null };
@@ -227,10 +249,17 @@ export function createAcervoClient(connection: AcervoConnection, fetchImpl: Fetc
       return Array.from(packs.values());
     },
     packPage,
-    /** Busca facetada de itens; devolve sempre `{ items, nextCursor }`. */
+    /**
+     * Busca facetada de itens; devolve sempre `{ items, nextCursor }` e, na primeira página de
+     * servidores novos, `counts` (por tipo, ignorando o filtro de tipo) e `query` (BPM entendido na busca).
+     */
     async items(query: ItemQuery = {}) {
       const page = await get<ItemPage>('/v1/items', query);
-      return { items: page.items ?? [], nextCursor: page.nextCursor || null };
+      return {
+        items: page.items ?? [], nextCursor: page.nextCursor || null,
+        ...(page.countsByType ? { counts: page.countsByType } : {}),
+        ...(page.query ? { query: page.query } : {}),
+      };
     },
     async playableItems(filter: Pick<ItemQuery, 'q' | 'pack' | 'cursor'> & { type?: LibraryItemFilter } = {}) {
       const { type = 'sample,loop', ...query } = filter;

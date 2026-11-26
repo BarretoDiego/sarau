@@ -7,18 +7,25 @@ import { usePalette } from '../../vendor/vitrola/primitives';
 import { SarauIcon } from '../icons';
 import { formFactorFor } from '../layout';
 import { Sheet } from '../sheet';
+import { librarySheetDetents } from './sheet-policy';
 
 /**
- * Moldura do navegador da biblioteca: sheet de baixo no celular, painel lateral no iPad.
- * O conteúdo desmonta ao fechar, e o navegador para a prévia nesse momento.
+ * Moldura do navegador da biblioteca, igual em todos os modos: no celular, folha de baixo que abre
+ * na metade (cheia em paisagem ou com fonte grande) e arrasta até a tela cheia; no iPad, painel
+ * lateral. O conteúdo desmonta ao fechar, e o navegador para a prévia nesse momento.
+ * `heightRatio` é ignorado (compatibilidade): a altura segue `librarySheetDetents` em todo modo.
  */
-export function LibrarySheet({ visible, onClose, title, children, heightRatio }: {
-  visible: boolean; onClose: () => void; title: string; children: ReactNode; heightRatio?: number;
+export function LibrarySheet({ visible, onClose, title, children }: {
+  visible: boolean; onClose: () => void; title: string; children: ReactNode;
+  /** @deprecated A altura segue a política única da biblioteca. */
+  heightRatio?: number;
 }) {
-  const { width, height } = useWindowDimensions();
+  const { width, height, fontScale } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   const form = formFactorFor(width, height);
   if (form.startsWith('phone')) {
-    return <Sheet visible={visible} onClose={onClose} title={title} heightRatio={heightRatio ?? (form === 'phone-landscape' ? 0.9 : 0.84)}>{children}</Sheet>;
+    const detents = librarySheetDetents({ width, height, fontScale, topInset: insets.top });
+    return <Sheet visible={visible} onClose={onClose} title={title} detents={detents}>{children}</Sheet>;
   }
   return <SidePanel visible={visible} onClose={onClose} title={title}>{children}</SidePanel>;
 }

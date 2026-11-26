@@ -21,6 +21,7 @@ pub mod ingest;
 pub mod instruments;
 pub mod manifest;
 pub mod routes;
+pub mod search;
 pub mod sfz;
 pub mod state;
 pub mod synth;

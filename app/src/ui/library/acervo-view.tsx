@@ -2,14 +2,14 @@ import { useCallback, useMemo, useState } from 'react';
 import { FlatList, Keyboard, StyleSheet, Text, View } from 'react-native';
 import {
   ACERVO_CHIPS, acervoShowsPacks, activeFilterCount, BPM_RANGES, chipCount, countsLine, emptySuggestion, filterPacks, formatCount,
-  KEY_OPTIONS, NO_FILTERS, packByline, totalCounts, trackKey, type AcervoChip, type AcervoFilters,
+  interpretedLabel, KEY_OPTIONS, NO_FILTERS, packByline, totalCounts, trackKey, type AcervoChip, type AcervoFilters,
 } from '../../library/browser-model';
 import { useLibrary } from '../../library/provider';
 import type { LibraryCollection, LibraryTrack } from '../../library/types';
 import { usePalette } from '../../vendor/vitrola/primitives';
 import { useAsync, usePagedTracks, type useLibraryPreview } from './hooks';
 import {
-  ActionButton, BackHeader, Chip, ChipRow, libraryStyles, LoadMore, PackRow, SearchField, SectionHeader, SkeletonRows, StatusBlock,
+  ActionButton, BackHeader, Chip, ChipRow, libraryStyles, LoadError, LoadMore, PackRow, SearchField, SectionHeader, SkeletonRows, StatusBlock,
   TextLink, TrackRow, type PickTarget,
 } from './parts';
 
@@ -22,17 +22,21 @@ type Props = {
   connectionKey: string;
   /** Muda depois de um envio ao Acervo, para recarregar os packs. */
   refreshToken: number;
+  /** Abre já com esta busca (ex.: `kick`). */
+  initialQuery?: string;
+  /** Abre já neste chip de tipo. */
+  initialType?: AcervoChip;
 };
 
 /**
  * Acervo: abre na lista de packs (nome, autor, licença, contagem por tipo) com chips de tipo;
  * busca, BPM e tom levam à lista de sons, paginada. Um pack abre os sons dele com os mesmos filtros.
  */
-export function AcervoView({ targets, onPick, preview, samplesOnly, connectionKey, refreshToken }: Props) {
+export function AcervoView({ targets, onPick, preview, samplesOnly, connectionKey, refreshToken, initialQuery, initialType }: Props) {
   const library = useLibrary();
   const theme = usePalette();
-  const [query, setQuery] = useState('');
-  const [filters, setFilters] = useState<AcervoFilters>(samplesOnly ? { ...NO_FILTERS, chip: 'sample' } : NO_FILTERS);
+  const [query, setQuery] = useState(initialQuery ?? '');
+  const [filters, setFilters] = useState<AcervoFilters>({ ...NO_FILTERS, chip: samplesOnly ? 'sample' : initialType ?? 'all' });
   const [view, setView] = useState<'packs' | 'sounds'>('packs');
   const [pack, setPack] = useState<LibraryCollection | null>(null);
   const [showFilters, setShowFilters] = useState(false);
@@ -45,10 +49,13 @@ export function AcervoView({ targets, onPick, preview, samplesOnly, connectionKe
 
   const allPacks = useMemo(() => packs.value ?? [], [packs.value]);
   const totals = useMemo(() => totalCounts(allPacks), [allPacks]);
-  const scopeCounts = pack?.countsByType ?? totals;
+  // Com busca ou filtros, os chips contam o resultado (servidor novo manda `countsByType`); sem eles, o pack ou o Acervo todo.
+  const scopeCounts = !showPacks && items.counts ? items.counts : pack?.countsByType ?? totals;
+  const countsReady = !showPacks && items.counts ? true : !!packs.value;
   const visiblePacks = useMemo(() => filterPacks(allPacks, '', filters.chip), [allPacks, filters.chip]);
   const matchingPacks = useMemo(() => term && !pack ? filterPacks(allPacks, term, filters.chip).slice(0, 4) : [], [allPacks, term, pack, filters.chip]);
   const extraFilters = activeFilterCount(filters);
+  const tempoNote = !showPacks && items.status === 'ready' ? interpretedLabel(items.interpreted) : undefined;
 
   const setChip = (chip: AcervoChip) => setFilters(current => ({ ...current, chip }));
   const openPack = useCallback((item: LibraryCollection) => {
@@ -69,7 +76,7 @@ export function AcervoView({ targets, onPick, preview, samplesOnly, connectionKe
       {ACERVO_CHIPS.map(chip => {
         const count = chipCount(scopeCounts, chip.id);
         return <Chip key={chip.id} role="radio" label={chip.label} selected={filters.chip === chip.id} onPress={() => setChip(chip.id)}
-          count={packs.value ? formatCount(count) : undefined} />;
+          count={countsReady ? formatCount(count) : undefined} />;
       })}
     </ChipRow>
   );
@@ -82,8 +89,7 @@ export function AcervoView({ targets, onPick, preview, samplesOnly, connectionKe
       </ChipRow>
       <ChipRow label="Tom">
         {KEY_OPTIONS.map(option => <Chip key={option.id} role="radio" label={option.label} selected={filters.key === option.id}
-          onPress={() => setFilters(current => ({ ...current, key: option.id }))}
-          accessibilityLabel={option.key ? `Tom: ${option.label.replace('m', '')} ${option.scale === 'minor' ? 'menor' : 'maior'}` : option.label} />)}
+          onPress={() => setFilters(current => ({ ...current, key: option.id }))} accessibilityLabel={option.a11y} />)}
       </ChipRow>
     </View>
   ) : null;
@@ -93,7 +99,7 @@ export function AcervoView({ targets, onPick, preview, samplesOnly, connectionKe
       <View style={styles.searchRow}>
         <View style={libraryStyles.fill}>
           <SearchField value={query} onChange={setQuery} label="Buscar no Acervo"
-            placeholder={pack ? `Buscar em ${pack.title}` : 'Buscar sons e packs (kick, pad, piano…)'} />
+            placeholder={pack ? `Buscar em ${pack.title}` : 'Buscar (kick, piano, loop 120, 90-100)'} />
         </View>
         <Chip label={extraFilters ? `Filtros · ${extraFilters}` : 'Filtros'} icon="mixer" selected={showFilters || extraFilters > 0}
           onPress={() => setShowFilters(value => !value)}
@@ -126,9 +132,7 @@ export function AcervoView({ targets, onPick, preview, samplesOnly, connectionKe
             <SectionHeader title="Packs no homelab" detail={`${formatCount(allPacks.length)} packs · ${countsLine(totals)}`} />
           ) : undefined}
           ListEmptyComponent={packs.loading ? <SkeletonRows label="Carregando os packs" />
-            : packs.error ? <StatusBlock icon="warning" title="Acervo indisponível" message={packs.error}>
-              <ActionButton label="Tentar de novo" icon="refresh" onPress={packs.retry} />
-            </StatusBlock>
+            : packs.error ? <LoadError service="Acervo" error={packs.error} retrying={packs.retrying} onRetry={packs.retry} />
               : allPacks.length ? <StatusBlock icon="search" title="Nenhum pack com esse tipo" message={emptySuggestion({ query: '', filters, source: 'acervo' })}>
                 <ActionButton label="Ver tudo" onPress={() => setChip('all')} />
               </StatusBlock>
@@ -146,17 +150,18 @@ export function AcervoView({ targets, onPick, preview, samplesOnly, connectionKe
       <FlatList data={items.tracks} keyExtractor={trackKey} renderItem={renderTrack}
         keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" initialNumToRender={12} windowSize={7}
         onEndReachedThreshold={0.4} onEndReached={items.nextCursor && !items.moreError ? items.loadMore : undefined}
-        ListHeaderComponent={matchingPacks.length ? (
+        ListHeaderComponent={matchingPacks.length || tempoNote ? (
           <View>
-            <SectionHeader title="Packs" />
-            {matchingPacks.map(item => <PackRow key={item.id} pack={item} onPress={openPack} />)}
-            <SectionHeader title="Sons" />
+            {tempoNote ? <Text accessibilityLiveRegion="polite" style={[styles.tempoNote, { color: theme.muted }]}>{tempoNote}</Text> : null}
+            {matchingPacks.length ? <>
+              <SectionHeader title="Packs" />
+              {matchingPacks.map(item => <PackRow key={item.id} pack={item} onPress={openPack} />)}
+              <SectionHeader title="Sons" />
+            </> : null}
           </View>
         ) : undefined}
         ListEmptyComponent={items.status === 'loading' ? <SkeletonRows label="Carregando sons" />
-          : items.status === 'error' ? <StatusBlock icon="warning" title="Não carregou" message={items.error ?? ''}>
-            <ActionButton label="Tentar de novo" icon="refresh" onPress={items.retry} />
-          </StatusBlock>
+          : items.status === 'error' ? <LoadError service="Acervo" title="Não carregou" error={items.error ?? ''} retrying={items.retrying} onRetry={items.retry} />
             : <StatusBlock icon="search" title="Nenhum resultado" message={emptySuggestion({ query: term, filters, pack: !!pack, source: 'acervo' })}>
               {extraFilters ? <ActionButton label="Limpar filtros" icon="close" onPress={() => setFilters(current => ({ ...NO_FILTERS, chip: samplesOnly ? 'sample' : current.chip }))} /> : undefined}
               {!samplesOnly && filters.chip !== 'all' ? <ActionButton label="Ver tudo" onPress={() => setChip('all')} /> : null}
@@ -181,4 +186,5 @@ const styles = StyleSheet.create({
   locked: { fontSize: 13, fontWeight: '600' },
   footer: { height: 16 },
   endNote: { alignItems: 'center', paddingBottom: 16 },
+  tempoNote: { fontSize: 13, paddingHorizontal: 12, paddingTop: 6 },
 });

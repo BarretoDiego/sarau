@@ -1,11 +1,11 @@
 import { useCallback, useMemo, useState } from 'react';
 import { FlatList, Keyboard, StyleSheet, View } from 'react-native';
-import { emptySuggestion, formatCount, trackKey, type VitrolaSection } from '../../library/browser-model';
+import { collectionCountLabel, emptySuggestion, trackKey, type VitrolaSection } from '../../library/browser-model';
 import { useLibrary } from '../../library/provider';
 import type { LibraryCollection, LibraryTrack } from '../../library/types';
 import { useAsync, usePagedTracks, type useLibraryPreview } from './hooks';
 import {
-  ActionButton, BackHeader, Carousel, libraryStyles, LoadMore, SearchField, SectionHeader, SkeletonRows, StatusBlock, TextLink, TrackRow,
+  ActionButton, BackHeader, Carousel, libraryStyles, LoadError, LoadMore, SearchField, SectionHeader, SkeletonRows, StatusBlock, TextLink, TrackRow,
   type PickTarget,
 } from './parts';
 
@@ -50,7 +50,7 @@ export function VitrolaView({ targets, onPick, preview, connectionKey }: Props) 
     return sections.flatMap<Row>(section => {
       if (section.kind === 'collections') {
         return [
-          { type: 'header', id: `h:${section.id}`, title: section.title, detail: `${formatCount(section.collections.length)}` },
+          { type: 'header', id: `h:${section.id}`, title: section.title, detail: collectionCountLabel(section.id, section.collections.length) },
           section.error ? { type: 'error', id: `e:${section.id}`, message: section.error }
             : { type: 'carousel', id: `c:${section.id}`, items: section.collections, label: section.title },
         ];
@@ -85,9 +85,7 @@ export function VitrolaView({ targets, onPick, preview, connectionKey }: Props) 
         <FlatList data={opened.value?.tracks ?? []} keyExtractor={trackKey} renderItem={({ item }) => renderTrack(item)}
           keyboardShouldPersistTaps="handled" initialNumToRender={12} windowSize={7}
           ListEmptyComponent={opened.loading ? <SkeletonRows label="Carregando faixas" />
-            : opened.error ? <StatusBlock icon="warning" title="Não abriu" message={opened.error}>
-              <ActionButton label="Tentar de novo" icon="refresh" onPress={opened.retry} />
-            </StatusBlock> : <StatusBlock icon="library" message="Este álbum não tem faixas." />} />
+            : opened.error ? <LoadError service="Vitrola" title="Não abriu" error={opened.error} retrying={opened.retrying} onRetry={opened.retry} /> : <StatusBlock icon="library" message="Este álbum não tem faixas." />} />
       </View>
     );
   }
@@ -100,9 +98,7 @@ export function VitrolaView({ targets, onPick, preview, connectionKey }: Props) 
           keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" initialNumToRender={12} windowSize={7}
           onEndReachedThreshold={0.4} onEndReached={results.nextCursor && !results.moreError ? results.loadMore : undefined}
           ListEmptyComponent={results.status === 'loading' ? <SkeletonRows label="Buscando no Vitrola" />
-            : results.status === 'error' ? <StatusBlock icon="warning" title="A busca falhou" message={results.error ?? ''}>
-              <ActionButton label="Tentar de novo" icon="refresh" onPress={results.retry} />
-            </StatusBlock>
+            : results.status === 'error' ? <LoadError service="Vitrola" title="A busca falhou" error={results.error ?? ''} retrying={results.retrying} onRetry={results.retry} />
               : <StatusBlock icon="search" title="Nenhum resultado" message={emptySuggestion({ query: term, source: 'vitrola' })}>
                 <ActionButton label="Limpar busca" icon="close" onPress={() => setQuery('')} />
               </StatusBlock>}
@@ -129,9 +125,7 @@ export function VitrolaView({ targets, onPick, preview, connectionKey }: Props) 
               accessibilityLabel={`${row.action === 'more' ? 'Ver todas as faixas de' : 'Ver menos faixas de'} ${row.title}`} /> : undefined} />;
         }}
         ListEmptyComponent={home.loading ? <SkeletonRows label="Carregando o Vitrola" />
-          : home.error ? <StatusBlock icon="warning" title="Vitrola indisponível" message={home.error}>
-            <ActionButton label="Tentar de novo" icon="refresh" onPress={home.retry} />
-          </StatusBlock> : <StatusBlock icon="library" title="Biblioteca vazia" message="O Vitrola ainda não tem faixas. Adicione músicas no homelab ou busque acima." />}
+          : home.error ? <LoadError service="Vitrola" error={home.error} retrying={home.retrying} onRetry={home.retry} /> : <StatusBlock icon="library" title="Biblioteca vazia" message="O Vitrola ainda não tem faixas. Adicione músicas no homelab ou busque acima." />}
         ListFooterComponent={<View style={styles.footer} />} />
     </View>
   );

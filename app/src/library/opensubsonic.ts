@@ -8,6 +8,8 @@
  * - `describeRequest` existe para logs/diagnóstico e já sai sem segredo.
  */
 
+import { failureMessage, httpFailureKind, isTransient, NetworkFailure, withRetry, type FailureKind, type RetryOptions } from './net-errors.ts';
+
 export type SubsonicAuth =
   | { kind: 'apiKey'; apiKey: string }
   | { kind: 'token'; username: string; token: string; salt: string };
@@ -94,41 +96,53 @@ export function songCacheKey(connection: SubsonicConnection, songId: string): st
 type Envelope<T> = { 'subsonic-response': { status: 'ok' | 'failed'; error?: { code: number; message?: string } } & T };
 type FetchLike = (url: string, init?: { signal?: AbortSignal }) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
 
-export class SubsonicError extends Error {
+export class SubsonicError extends NetworkFailure {
   readonly code?: number;
   readonly httpStatus?: number;
 
-  constructor(message: string, code?: number, httpStatus?: number) {
-    super(message);
+  constructor(message: string, code?: number, httpStatus?: number, kind: FailureKind = httpStatus ? httpFailureKind(httpStatus) : code ? 'auth' : 'other') {
+    super(message, kind);
     this.code = code;
     this.httpStatus = httpStatus;
   }
 }
 
-export function createSubsonicClient(connection: SubsonicConnection, fetchImpl: FetchLike = fetch as unknown as FetchLike) {
-  async function request<T>(endpoint: string, params: Params = {}): Promise<T> {
+const SERVICE = 'O Vitrola';
+
+export type SubsonicClientOptions = RetryOptions & { timeoutMs?: number };
+
+export function createSubsonicClient(connection: SubsonicConnection, fetchImpl: FetchLike = fetch as unknown as FetchLike, options: SubsonicClientOptions = {}) {
+  async function once<T>(endpoint: string, params: Params): Promise<T> {
+    const url = buildSubsonicUrl(connection, endpoint, params);
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12_000);
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, options.timeoutMs ?? 12_000);
     try {
-      const response = await fetchImpl(buildSubsonicUrl(connection, endpoint, params), { signal: controller.signal });
-      if (!response.ok) throw new SubsonicError(`O Vitrola respondeu HTTP ${response.status}.`, undefined, response.status);
+      const response = await fetchImpl(url, { signal: controller.signal });
+      if (!response.ok) {
+        const kind = httpFailureKind(response.status);
+        throw new SubsonicError(failureMessage(SERVICE, kind, response.status), undefined, response.status, kind);
+      }
       const body = (await response.json()) as Envelope<T>;
       const payload = body?.['subsonic-response'];
       if (payload?.status !== 'ok') {
         const code = payload?.error?.code;
-        throw new SubsonicError(code === 40 || code === 41 || code === 44 || code === 50
-          ? 'O Vitrola recusou o acesso. Pareie de novo.'
-          : `Resposta OpenSubsonic inválida (${code ?? 'sem código'}).`, code);
+        const denied = code === 40 || code === 41 || code === 44 || code === 50;
+        throw new SubsonicError(denied ? failureMessage(SERVICE, 'auth') : `Resposta OpenSubsonic inválida (${code ?? 'sem código'}).`,
+          code, undefined, denied ? 'auth' : 'other');
       }
       return payload as T;
     } catch (error) {
       if (error instanceof SubsonicError) throw error;
       // Nunca propague a mensagem crua: alguns runtimes incluem a URL (com credencial) no erro.
-      throw new SubsonicError('Vitrola sem resposta. Confira a conexão com a malha (Tailscale/Headscale).');
+      const kind = timedOut ? 'timeout' : 'unreachable';
+      throw new SubsonicError(failureMessage(SERVICE, kind), undefined, undefined, kind);
     } finally {
       clearTimeout(timer);
     }
   }
+  /** Leituras repetem sozinhas nas falhas passageiras (servidor ocupado, tempo esgotado). */
+  const request = <T,>(endpoint: string, params: Params = {}) => withRetry(() => once<T>(endpoint, params), options);
 
   const album = async (id: string) => (await request<{ album: SubsonicAlbum }>('getAlbum', { id })).album;
 
@@ -166,7 +180,8 @@ export function createSubsonicClient(connection: SubsonicConnection, fetchImpl: 
         const res = await request<{ randomSongs?: { song?: SubsonicSong[] } }>('getRandomSongs', { size });
         return res.randomSongs?.song ?? [];
       } catch (error) {
-        if (!(error instanceof SubsonicError) || error.message.startsWith('Vitrola sem resposta')) throw error;
+        // Só a falta do endpoint cai para álbuns aleatórios; rede, tempo esgotado ou servidor ocupado sobem.
+        if (!(error instanceof SubsonicError) || isTransient(error.kind)) throw error;
         const albums = (await request<{ albumList2?: { album?: SubsonicAlbum[] } }>('getAlbumList2', { type: 'random', size: RECENT_ALBUM_COUNT }))
           .albumList2?.album ?? [];
         const results = await Promise.allSettled(albums.map(async entry => entry.song ?? (await album(entry.id))?.song ?? []));

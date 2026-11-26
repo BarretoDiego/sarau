@@ -3,8 +3,9 @@ import { test } from 'node:test';
 import {
   acervoItemQuery, acervoShowsPacks, acervoTypeParam, buildImportRequest, chipCount, countsLine, defaultSource, emptySuggestion, filterPacks,
   importOutcome, isPlayable, localTrack, mergePage, NO_FILTERS, packByline, parseSourcePrefs, previewWindow, safeFileName, sourceTabs,
-  totalCounts, trackMetaParts, typeBadge, vitrolaSections,
+  totalCounts, trackMetaParts, typeBadge, vitrolaSections, KEY_OPTIONS, collectionCountLabel, interpretedLabel, recordingTrack, acervoItemQuery as itemQuery,
 } from './browser-model.ts';
+import { camelotOf, keyLabel, keyName, parseCamelot } from './keys.ts';
 import type { LibraryCollection, LibraryTrack } from './types.ts';
 
 const track = (id: string, extra: Partial<LibraryTrack> = {}): LibraryTrack => ({ id, source: 'acervo', title: id, coverSeed: id, ...extra });
@@ -116,12 +117,15 @@ test('pagination merges pages without duplicates and stops on a stuck cursor', (
 });
 
 test('standard row: type badge and BPM · tom · duração · origem', () => {
-  const sample = track('kick', { itemType: 'sample', bpm: 128, key: '8A', durationSecs: 0.42, packName: 'Bateria Acústica' });
+  const sample = track('kick', { itemType: 'sample', bpm: 128, key: '8A', keyName: 'Lá menor', durationSecs: 0.42, packName: 'Bateria Acústica' });
   assert.equal(typeBadge(sample), 'Sample');
-  assert.deepEqual(trackMetaParts(sample), ['128 BPM', '8A', '0,4 s', 'Bateria Acústica']);
+  assert.deepEqual(trackMetaParts(sample), ['128,0 BPM', 'Lá menor · 8A', '0:01', 'Bateria Acústica'], 'one duration format, key in both notations');
+  const oneShot = track('piano', { itemType: 'sample', durationSecs: 9.2, packName: 'Piano' });
+  assert.deepEqual(trackMetaParts(oneShot), ['0:09', 'Piano'], 'no BPM/key when the Acervo does not send them');
   const song = track('s', { source: 'vitrola', artist: 'Ana Fita', album: 'Garoa', durationSecs: 245, bpm: 122.5 });
   assert.equal(typeBadge(song), 'Faixa');
   assert.deepEqual(trackMetaParts(song), ['122,5 BPM', '4:05', 'Ana Fita — Garoa']);
+  assert.deepEqual(trackMetaParts(track('c', { key: '8A' })), ['8A'], 'Camelot alone when the name is unknown');
   assert.equal(isPlayable(track('sfz', { itemType: 'instrument' })), false);
   assert.equal(isPlayable(track('ir', { itemType: 'ir' })), true);
   assert.deepEqual(previewWindow(song), { startSecs: 60, maxSecs: 20 });
@@ -174,4 +178,54 @@ test('import outcomes read the server report', () => {
   assert.match(importOutcome(403, '{"error":"forbidden"}').message, /dono/);
   assert.match(importOutcome(413, '').message, /limite/);
   assert.equal(importOutcome(500, 'oops').ok, false);
+});
+
+test('keys read as "Lá menor · 8A" in both directions', () => {
+  assert.equal(keyName('A', 'minor'), 'Lá menor');
+  assert.equal(keyName('A#', 'major'), 'Si♭ maior');
+  assert.equal(keyName('G#', 'minor'), 'Sol♯ menor');
+  assert.equal(keyName('Db', 'major'), 'Ré♭ maior');
+  assert.equal(keyName('H', 'major'), '');
+  assert.equal(camelotOf('A', 'minor'), '8A');
+  assert.equal(camelotOf('C', 'major'), '8B');
+  assert.equal(camelotOf('Bb', 'minor'), '3A');
+  for (const option of KEY_OPTIONS.slice(1)) {
+    assert.deepEqual(parseCamelot(option.camelot), { tonic: option.key, scale: option.scale }, option.label);
+  }
+  assert.equal(parseCamelot('13A'), null);
+  assert.equal(keyLabel({ camelot: '11B' }), 'Lá maior · 11B');
+  assert.equal(keyLabel({ tonic: 'E', scale: 'minor' }), 'Mi menor · 9A');
+});
+
+test('key filter chips follow the Camelot wheel and name the note', () => {
+  assert.equal(KEY_OPTIONS.length, 25);
+  assert.deepEqual(KEY_OPTIONS.slice(1, 5).map(option => option.label), ['Sol♯ menor · 1A', 'Si maior · 1B', 'Mi♭ menor · 2A', 'Fá♯ maior · 2B']);
+  const am = KEY_OPTIONS.find(option => option.camelot === '8A')!;
+  assert.equal(am.label, 'Lá menor · 8A');
+  assert.equal(am.a11y, 'Tom: Lá menor, Camelot 8A');
+  const query = itemQuery({ filters: { ...NO_FILTERS, key: am.id } });
+  assert.deepEqual([query.key, query.scale], ['A', 'minor'], 'the server still gets tonic + scale');
+});
+
+test('section counts and the tempo read from the search', () => {
+  assert.equal(collectionCountLabel('albums', 24), '24 álbuns');
+  assert.equal(collectionCountLabel('albums', 1), '1 álbum');
+  assert.equal(collectionCountLabel('playlists', 1200), '1.200 playlists');
+  assert.equal(interpretedLabel({ text: 'loop', bpmMin: 115.2, bpmMax: 124.8, strict: false }), 'Buscando “loop” · 115–125 BPM (ou o número no nome)');
+  assert.equal(interpretedLabel({ text: '', bpmMin: 90, bpmMax: 100, strict: true }), 'Buscando 90–100 BPM');
+  assert.equal(interpretedLabel({ text: 'kick', strict: false }), undefined);
+  assert.equal(interpretedLabel(undefined), undefined);
+});
+
+test('Sarau recordings become device tracks named by mode and time', () => {
+  const rec = recordingTrack({ uri: 'file:///docs/recordings/sarau-dj-20261126-140312.wav', name: 'sarau-dj-20261126-140312.wav', size: 2048, durationSecs: 95 });
+  assert.equal(rec.title, 'DJ · 26/11 14:03');
+  assert.equal(rec.source, 'device');
+  assert.equal(rec.localUri, 'file:///docs/recordings/sarau-dj-20261126-140312.wav');
+  assert.equal(rec.recording, true);
+  assert.equal(typeBadge(rec), 'Gravação');
+  assert.ok(isPlayable(rec));
+  assert.deepEqual(trackMetaParts(rec), ['1:35', '2 KB']);
+  assert.equal(recordingTrack({ uri: 'file:///x/sarau-estudio-20261126-090000-123.wav', name: 'sarau-estudio-20261126-090000-123.wav' }).title, 'Estúdio · 26/11 09:00');
+  assert.equal(recordingTrack({ uri: 'file:///x/take.wav', name: 'take.wav' }).title, 'take');
 });

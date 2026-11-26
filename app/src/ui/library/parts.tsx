@@ -11,6 +11,7 @@ export type PickTarget = { id: string; label: string; accessibilityLabel: string
 export type PreviewStatus = 'idle' | 'loading' | 'playing';
 
 type Theme = ReturnType<typeof usePalette>;
+const COVER = 44;
 
 /** Botão de chip (filtros, abas internas). Sempre ≥ 44 pt de altura. */
 export function Chip({ label, selected, onPress, count, role = 'button', accessibilityLabel, icon }: {
@@ -89,6 +90,22 @@ export function StatusBlock({ icon, title, message, children, loading }: {
       <Text accessibilityLiveRegion="polite" style={[styles.statusText, { color: theme.muted }]}>{message}</Text>
       {children ? <View style={styles.statusActions}>{children}</View> : null}
     </View>
+  );
+}
+
+/**
+ * Erro de carga de uma fonte. Falha passageira (servidor ocupado, tempo esgotado) mostra
+ * "Reconectando" com a nova tentativa automática em curso; o botão continua disponível.
+ */
+export function LoadError({ service, error, retrying, onRetry, title }: {
+  service: string; error: string; retrying?: boolean; onRetry: () => void; title?: string;
+}) {
+  return (
+    <StatusBlock icon={retrying ? undefined : 'warning'} loading={retrying}
+      title={retrying ? `Reconectando ao ${service}` : title ?? `${service} indisponível`}
+      message={retrying ? `${error} Tentando de novo sozinho…` : error}>
+      <ActionButton label={retrying ? 'Tentar agora' : 'Tentar de novo'} icon="refresh" onPress={onRetry} />
+    </StatusBlock>
   );
 }
 
@@ -176,20 +193,21 @@ export const TrackRow = memo(function TrackRow({ track, targets, onPick, preview
   const canPreview = playable && !!onPreview;
   const body = (
     <>
-      <View>
-        <Cover seed={track.coverSeed} uri={track.coverUrl} size={44} />
+      <View style={styles.coverBox}>
+        <Cover seed={track.coverSeed} uri={track.coverUrl} size={COVER} />
         {canPreview ? (
           <View style={[styles.previewBadge, { backgroundColor: preview === 'idle' ? '#0008' : theme.accent }]}>
             {preview === 'loading' ? <ActivityIndicator size="small" color={theme.accentInk} />
-              : <SarauIcon name={preview === 'playing' ? 'stop' : 'play'} size={14} color={preview === 'idle' ? '#FFFFFF' : theme.accentInk} />}
+              : <SarauIcon name={preview === 'playing' ? 'stop' : 'play'} size={12} color={preview === 'idle' ? '#FFFFFF' : theme.accentInk} />}
           </View>
         ) : null}
       </View>
       <View style={styles.rowText}>
-        <Text style={[styles.rowTitle, { color: preview === 'playing' ? theme.accent : theme.ink }]} numberOfLines={2}>{track.title}</Text>
+        <Text style={[styles.rowTitle, { color: preview === 'playing' ? theme.accent : theme.ink }]} numberOfLines={1}>{track.title}</Text>
+        {/* Selo sempre no início da 2ª linha e metadados numa linha só: todas as linhas com a mesma altura. */}
         <View style={styles.metaLine}>
           <Badge label={typeBadge(track)} theme={theme} />
-          {meta ? <Text style={[styles.rowMeta, styles.metaText, { color: theme.muted }]} numberOfLines={2}>{meta}</Text> : null}
+          {meta ? <Text style={[styles.rowMeta, styles.metaText, { color: theme.muted }]} numberOfLines={1}>{meta}</Text> : null}
         </View>
       </View>
     </>
@@ -229,7 +247,7 @@ export const PackRow = memo(function PackRow({ pack, onPress }: { pack: LibraryC
     <Pressable accessibilityRole="button" accessibilityLabel={[`Pack ${pack.title}`, byline, counts].filter(Boolean).join(', ')}
       onPress={() => onPress(pack)}
       style={({ pressed }) => [styles.row, { borderBottomColor: theme.border, backgroundColor: pressed ? theme.elevated : 'transparent' }]}>
-      <Cover seed={pack.coverSeed} uri={pack.coverUrl} size={44} />
+      <Cover seed={pack.coverSeed} uri={pack.coverUrl} size={COVER} />
       <View style={styles.rowText}>
         <Text style={[styles.rowTitle, { color: theme.ink }]} numberOfLines={2}>{pack.title}</Text>
         {byline ? <Text style={[styles.rowMeta, { color: theme.muted }]} numberOfLines={1}>{byline}</Text> : null}
@@ -281,9 +299,11 @@ export const libraryStyles = StyleSheet.create({
 });
 
 const styles = StyleSheet.create({
-  chipScroll: { flexGrow: 0 },
-  chipRow: { gap: 6, paddingHorizontal: 12, paddingVertical: 2 },
-  chip: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, borderRadius: 22, borderWidth: StyleSheet.hairlineWidth },
+  // Sem encolher: numa coluna apertada (Filtros abertos, fonte grande) o ScrollView cortava os chips embaixo.
+  chipScroll: { flexGrow: 0, flexShrink: 0 },
+  chipRow: { gap: 6, paddingHorizontal: 12, paddingVertical: 4, alignItems: 'center' },
+  chip: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, paddingVertical: 6, borderRadius: 22,
+    borderWidth: StyleSheet.hairlineWidth },
   chipText: { fontSize: 14, fontWeight: '700' },
   chipCount: { fontSize: 13, fontWeight: '600', fontVariant: ['tabular-nums'] },
   search: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 7, paddingLeft: 12, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth },
@@ -297,17 +317,19 @@ const styles = StyleSheet.create({
   statusTitle: { fontSize: 17, fontWeight: '800', textAlign: 'center' },
   statusText: { fontSize: 14, lineHeight: 20, textAlign: 'center', maxWidth: 360 },
   statusActions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8, marginTop: 4 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 60, paddingHorizontal: 12, paddingVertical: 6,
+  row: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 64, paddingHorizontal: 12, paddingVertical: 8,
     borderBottomWidth: StyleSheet.hairlineWidth },
   rowBody: { flex: 1, minWidth: 0, minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 10 },
   rowText: { flex: 1, minWidth: 0 },
   rowTitle: { fontSize: 15, fontWeight: '700' },
   rowMeta: { fontSize: 12, marginTop: 2 },
-  metaLine: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginTop: 3 },
-  metaText: { marginTop: 0, flexShrink: 1 },
-  badge: { borderRadius: 5, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 5, paddingVertical: 1 },
+  metaLine: { flexDirection: 'row', alignItems: 'center', flexWrap: 'nowrap', gap: 6, marginTop: 3 },
+  metaText: { marginTop: 0, flex: 1, minWidth: 0 },
+  badge: { flexShrink: 0, borderRadius: 5, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 5, paddingVertical: 1 },
   badgeText: { fontSize: 10, fontWeight: '800', letterSpacing: 0.4 },
-  previewBadge: { position: 'absolute', right: -4, bottom: -4, width: 24, height: 24, borderRadius: 12,
+  coverBox: { width: COVER, height: COVER },
+  // Dentro da miniatura (antes vazava 4 pt para fora).
+  previewBadge: { position: 'absolute', right: 3, bottom: 3, width: 20, height: 20, borderRadius: 10,
     alignItems: 'center', justifyContent: 'center' },
   target: { minWidth: 44, minHeight: 44, borderRadius: 10, borderWidth: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 10 },
   targetText: { fontSize: 14, fontWeight: '800' },

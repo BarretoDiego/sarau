@@ -1241,3 +1241,216 @@ async fn friends_should_only_see_instruments_of_shareable_packs() {
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.json()["zones"][0]["rootKey"], 69);
 }
+
+/// An analysed item: `(path, type, duration_ms, bpm, bpm_conf, tonic, scale, camelot, key_conf)`.
+type Seed = (
+    &'static str,
+    &'static str,
+    i64,
+    f64,
+    f64,
+    &'static str,
+    &'static str,
+    &'static str,
+    f64,
+);
+
+/// Seeds analysed items straight into the catalogue.
+async fn seed_analysed(h: &Harness, rows: &'static [Seed]) {
+    h.state
+        .db
+        .call(move |c| {
+            let pack = sarau_server::catalog::ensure_pack(
+                c,
+                &sarau_server::catalog::PackMeta {
+                    name: "Seeded".into(),
+                    author: None,
+                    license: "cc0".into(),
+                    attribution: None,
+                    share_with_friends: true,
+                },
+                "owner",
+            )?;
+            for (n, (path, kind, dur, bpm, bpm_conf, tonic, scale, camelot, key_conf)) in rows.iter().enumerate() {
+                let (id, _) = sarau_server::catalog::upsert_item(
+                    c,
+                    &pack,
+                    &sarau_server::catalog::NewItem {
+                        path: (*path).to_string(),
+                        sha256: format!("{n:064x}"),
+                        size: 1000,
+                        class: sarau_server::catalog::Classified {
+                            item_type: kind,
+                            audio: true,
+                            warnings: vec![],
+                        },
+                        tags: vec![],
+                    },
+                    None,
+                )?;
+                c.execute("DELETE FROM jobs WHERE item_id = ?1", [&id])?;
+                c.execute(
+                    "UPDATE items SET analysis_status = 'done', duration_ms = ?2, bpm = ?3, bpm_confidence = ?4,
+                     key_tonic = ?5, key_scale = ?6, key_camelot = ?7, key_confidence = ?8 WHERE id = ?1",
+                    rusqlite::params![id, dur, bpm, bpm_conf, tonic, scale, camelot, key_conf],
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+const SEEDED: &[Seed] = &[
+    (
+        "Loops/House 124 BPM.wav",
+        "loop",
+        3_900,
+        124.0,
+        0.886,
+        "A",
+        "minor",
+        "8A",
+        0.8,
+    ),
+    (
+        "Loops/Pop Rock 120 BPM.wav",
+        "loop",
+        4_000,
+        120.0,
+        0.907,
+        "E",
+        "major",
+        "12B",
+        0.46,
+    ),
+    (
+        "Loops/Breakbeat 108.wav",
+        "loop",
+        8_900,
+        108.0,
+        0.748,
+        "A",
+        "minor",
+        "8A",
+        0.3,
+    ),
+    (
+        "Ambience/AMBLake_LakeShore_LOOP_01.wav",
+        "loop",
+        45_000,
+        115.6,
+        0.0,
+        "A",
+        "minor",
+        "1A",
+        0.578,
+    ),
+    (
+        "Piano/INSPiano_Vel01_A0_01.wav",
+        "sample",
+        9_200,
+        180.0,
+        0.0,
+        "A",
+        "major",
+        "11B",
+        0.932,
+    ),
+    (
+        "Drums/Kick 120.wav",
+        "sample",
+        400,
+        120.0,
+        0.0,
+        "C",
+        "major",
+        "8B",
+        0.95,
+    ),
+];
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn search_should_hide_unreliable_bpm_and_key_and_count_types_per_query() {
+    let h = harness().await;
+    let (token, _) = h.pair("Mac").await;
+    seed_analysed(&h, SEEDED).await;
+    let get = |uri: String| {
+        let (h, token) = (&h, token.clone());
+        async move {
+            let r = h.call(Method::GET, &uri, Some(&token), None).await;
+            assert_eq!(
+                r.status,
+                StatusCode::OK,
+                "{}",
+                String::from_utf8_lossy(&r.body)
+            );
+            r.json()
+        }
+    };
+    let names = |body: &Value| -> Vec<String> {
+        body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    // Ambience loop and piano note: no BPM nor key; confidences still visible.
+    let all = get("/v1/items?sort=name".into()).await;
+    let by_name = |name: &str| {
+        all["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["name"] == name)
+            .cloned()
+            .unwrap()
+    };
+    let lake = by_name("AMBLake_LakeShore_LOOP_01");
+    assert_eq!(lake["analysis"]["bpm"], Value::Null);
+    assert_eq!(lake["analysis"]["camelot"], Value::Null);
+    assert_eq!(lake["analysis"]["bpmConfidence"], 0.0);
+    let piano = by_name("INSPiano_Vel01_A0_01");
+    assert_eq!(piano["analysis"]["bpm"], Value::Null);
+    assert_eq!(
+        piano["analysis"]["camelot"], "11B",
+        "long pitched sample keeps a confident key"
+    );
+    let kick = by_name("Kick 120");
+    assert_eq!(
+        kick["analysis"]["camelot"],
+        Value::Null,
+        "one-shots have no key"
+    );
+    let house = by_name("House 124 BPM");
+    assert_eq!(house["analysis"]["bpm"], 124.0);
+    assert_eq!(house["analysis"]["key"], "A");
+    assert_eq!(by_name("Pop Rock 120 BPM")["analysis"]["key"], Value::Null);
+    assert_eq!(all["countsByType"], json!({"loop": 4, "sample": 2}));
+
+    // BPM range filters match only confident values.
+    let range = get("/v1/items?bpmMin=110&bpmMax=130".into()).await;
+    assert_eq!(names(&range), vec!["House 124 BPM", "Pop Rock 120 BPM"]);
+    // Key filter too: the ambience (1A, 0.578) and the drum-loop guess stay out.
+    let key = get("/v1/items?key=A&scale=minor".into()).await;
+    assert_eq!(names(&key), vec!["House 124 BPM"]);
+
+    // "loop 120": words + lenient tempo (name or BPM ±4 %).
+    let loop120 = get("/v1/items?q=loop%20120&type=loop".into()).await;
+    assert_eq!(names(&loop120), vec!["House 124 BPM", "Pop Rock 120 BPM"]);
+    assert_eq!(loop120["query"]["text"], "loop");
+    assert_eq!(loop120["query"]["bpmMin"], 115.2);
+    // Counts follow the search, ignoring the type chip.
+    let kick120 = get("/v1/items?q=120&type=loop".into()).await;
+    assert_eq!(kick120["countsByType"], json!({"loop": 2, "sample": 1}));
+    // Explicit "bpm" and ranges are strict (the kick named 120 is out).
+    let strict = get("/v1/items?q=120%20bpm".into()).await;
+    assert_eq!(names(&strict), vec!["House 124 BPM", "Pop Rock 120 BPM"]);
+    let between = get("/v1/items?q=100-110".into()).await;
+    assert_eq!(names(&between), vec!["Breakbeat 108"]);
+    // Later pages do not recount.
+    let second = get("/v1/items?limit=1&cursor=1".into()).await;
+    assert!(second.get("countsByType").is_none());
+}

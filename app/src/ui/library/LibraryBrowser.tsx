@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { FlatList, Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
-import { defaultSource, emptySuggestion, sourceTabs, trackKey, type BrowserMode } from '../../library/browser-model';
+import { defaultSource, emptySuggestion, sourceTabs, trackKey, type AcervoChip, type BrowserMode } from '../../library/browser-model';
 import { useLibrary } from '../../library/provider';
 import { cachedSourcePref, loadSourcePrefs, saveSourcePref } from '../../library/source-prefs';
 import type { LibrarySourceId, LibraryTrack } from '../../library/types';
@@ -31,6 +31,10 @@ export type LibraryBrowserProps = {
   acervoOnly?: boolean;
   /** Acervo travado em samples. */
   samplesOnly?: boolean;
+  /** Busca inicial do Acervo (ex.: `kick` ao trocar o som do bumbo). */
+  initialQuery?: string;
+  /** Chip de tipo inicial do Acervo (`sample`, `loop`, `kit`, `ir`). */
+  initialType?: AcervoChip;
 };
 
 const inferMode = (props: LibraryBrowserProps): BrowserMode =>
@@ -42,7 +46,7 @@ const inferMode = (props: LibraryBrowserProps): BrowserMode =>
  * desmontar (sheet fechado) e ao escolher um destino.
  */
 export function LibraryBrowser(props: LibraryBrowserProps) {
-  const { targets, onPick, acervoOnly, samplesOnly } = props;
+  const { targets, onPick, acervoOnly, samplesOnly, initialQuery, initialType } = props;
   const library = useLibrary();
   const mode = inferMode(props);
   const tabs = useMemo(() => sourceTabs({ demo: library.demo, vitrolaPaired: !!library.vitrola, acervoPaired: !!library.server, acervoOnly }),
@@ -58,7 +62,8 @@ export function LibraryBrowser(props: LibraryBrowserProps) {
     return () => { live = false; };
   }, [mode]);
 
-  const fallback = props.preferredSource && !remembered ? props.preferredSource : remembered;
+  // Aberto já filtrado (troca de peça da bateria): começa no Acervo, onde a busca vale.
+  const fallback = initialQuery || initialType ? 'acervo' : props.preferredSource && !remembered ? props.preferredSource : remembered;
   const source = chosen && tabs.some(tab => tab.id === chosen) ? chosen : defaultSource(tabs, mode, fallback, samplesOnly);
   const tab = tabs.find(item => item.id === source) ?? tabs[0];
 
@@ -86,7 +91,8 @@ export function LibraryBrowser(props: LibraryBrowserProps) {
       {!tab.paired ? <PairPrompt source={source} />
         : source === 'vitrola' ? <VitrolaView key={connectionKey} targets={targets} onPick={pick} preview={preview} connectionKey={connectionKey} />
           : source === 'acervo' ? <AcervoView key={`${connectionKey}:${samplesOnly ? 's' : 'a'}`} targets={targets} onPick={pick} preview={preview}
-            samplesOnly={samplesOnly} connectionKey={connectionKey} refreshToken={refreshToken} />
+            samplesOnly={samplesOnly} connectionKey={connectionKey} refreshToken={refreshToken}
+            initialQuery={initialQuery} initialType={initialType} />
             : source === 'device' ? <DeviceView targets={targets} onPick={pick} preview={preview}
               onImported={() => { setRefreshToken(value => value + 1); select('acervo'); }} />
               : <DemoView targets={targets} onPick={pick} preview={preview} />}
@@ -105,7 +111,8 @@ function SourceTabs({ tabs, selected, onSelect }: { tabs: ReturnType<typeof sour
             accessibilityLabel={`${item.label}${item.paired ? '' : ', não pareado'}`} onPress={() => onSelect(item.id)}
             style={({ pressed }) => [styles.tab, { opacity: pressed ? 0.7 : 1 }]}>
             <View style={styles.tabLabel}>
-              <Text style={[styles.tabText, { color: active ? theme.ink : theme.muted }]} numberOfLines={1}>{item.label}</Text>
+              {/* Até 2 linhas: com fonte grande "Neste aparelho" quebra em vez de virar "Neste apare…". */}
+              <Text style={[styles.tabText, { color: active ? theme.ink : theme.muted }]} numberOfLines={2}>{item.label}</Text>
               {!item.paired ? <View style={[styles.dot, { borderColor: theme.muted }]} /> : null}
             </View>
             <View style={[styles.indicator, { backgroundColor: active ? theme.accent : 'transparent' }]} />
@@ -152,8 +159,9 @@ function DemoView({ targets, onPick, preview }: { targets: PickTarget[]; onPick:
 const styles = StyleSheet.create({
   tabs: { flexDirection: 'row', paddingHorizontal: 6, borderBottomWidth: StyleSheet.hairlineWidth },
   tab: { flex: 1, minHeight: 48, justifyContent: 'flex-end', alignItems: 'center' },
-  tabLabel: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 4, paddingBottom: 9 },
-  tabText: { fontSize: 15, fontWeight: '800' },
+  tabLabel: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, paddingHorizontal: 4, paddingTop: 6, paddingBottom: 9,
+    alignSelf: 'stretch' },
+  tabText: { fontSize: 15, fontWeight: '800', textAlign: 'center', flexShrink: 1 },
   dot: { width: 7, height: 7, borderRadius: 4, borderWidth: 1.5 },
   indicator: { alignSelf: 'stretch', height: 3, borderRadius: 2, marginHorizontal: 10 },
 });

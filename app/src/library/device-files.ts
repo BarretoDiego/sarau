@@ -1,5 +1,6 @@
 import { Directory, File, Paths, UploadType } from 'expo-file-system';
-import { buildImportRequest, importOutcome, isAudioFile, localTrack, safeFileName, type ImportForm } from './browser-model';
+import { isRecordingFile } from '../ui/recording-text';
+import { buildImportRequest, importOutcome, isAudioFile, localTrack, recordingTrack, safeFileName, type ImportForm } from './browser-model';
 import type { LibraryTrack } from './types';
 
 /**
@@ -22,6 +23,36 @@ export function listDeviceTracks(): LibraryTrack[] {
       .filter((entry): entry is File => entry instanceof File && isAudioFile(entry.name, entry.type))
       .sort((a, b) => (b.lastModified ?? 0) - (a.lastModified ?? 0))
       .map(file => localTrack({ uri: file.uri, name: file.name, size: file.size, mimeType: file.type }));
+  } catch {
+    return [];
+  }
+}
+
+/** Duração de um WAV PCM pelo cabeçalho (byte rate) e tamanho, sem ler o arquivo inteiro. */
+function wavDurationSecs(file: File): number | undefined {
+  try {
+    const handle = file.open();
+    let header: Uint8Array;
+    try { header = handle.readBytesSync(44); } finally { handle.close(); }
+    const byteRate = new DataView(header.buffer, header.byteOffset, header.byteLength).getUint32(28, true);
+    return byteRate > 0 && file.size > 44 ? (file.size - 44) / byteRate : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Gravações do próprio Sarau (`documents/recordings/*.wav`, botão Gravar), mais novas primeiro.
+ * O arquivo que está sendo gravado agora fica de fora (ainda está crescendo).
+ */
+export function listRecordingTracks(activePath?: string | null): LibraryTrack[] {
+  try {
+    const dir = new Directory(Paths.document, 'recordings');
+    if (!dir.exists) return [];
+    return dir.list()
+      .filter((entry): entry is File => entry instanceof File && entry.name.toLowerCase().endsWith('.wav') && !isRecordingFile(entry.uri, activePath))
+      .sort((a, b) => (b.modificationTime ?? 0) - (a.modificationTime ?? 0))
+      .map(file => recordingTrack({ uri: file.uri, name: file.name, size: file.size, modified: file.modificationTime, durationSecs: wavDurationSecs(file) }));
   } catch {
     return [];
   }

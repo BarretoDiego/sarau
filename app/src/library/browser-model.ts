@@ -2,7 +2,9 @@
  * Regras puras do navegador da biblioteca (sem React Native), para DJ, Pads, Estúdio e Instrumentos:
  * abas de fonte, aba inicial, seções do Vitrola, filtros do Acervo, paginação e envio ao Acervo.
  */
-import type { LibraryCatalogItemType, LibraryCollection, LibrarySourceId, LibraryTrack } from './types';
+import { formatBpm as formatTempo, formatDuration as formatClock, formatKey } from '../ui/format.ts';
+import { camelotOf, keyName, NOTES } from './keys.ts';
+import type { LibraryCatalogItemType, LibraryCollection, LibrarySourceId, LibraryTrack, LibraryTrackPage } from './types';
 
 /** Quem abriu o navegador. Cada modo lembra a última fonte usada. */
 export type BrowserMode = 'dj' | 'pads' | 'studio' | 'instruments';
@@ -117,6 +119,12 @@ export function vitrolaSections(input: VitrolaHomeInput): VitrolaSection[] {
   return sections;
 }
 
+/** Detalhe do cabeçalho de uma seção de coleções: `24 álbuns`, `1 playlist`. */
+export function collectionCountLabel(kind: 'albums' | 'playlists', count: number): string {
+  const [one, many] = kind === 'albums' ? ['álbum', 'álbuns'] : ['playlist', 'playlists'];
+  return `${formatCount(count)} ${count === 1 ? one : many}`;
+}
+
 // ---- Acervo ----------------------------------------------------------------------------------
 
 export type AcervoChip = 'all' | 'sample' | 'loop' | 'kit' | 'ir';
@@ -210,19 +218,16 @@ export const BPM_RANGES: BpmRange[] = [
   { id: 'faster', label: '150+', min: 150 },
 ];
 
-const NOTES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'] as const;
-const NOTE_LABELS: Record<string, string> = { 'C#': 'C♯', 'D#': 'E♭', 'F#': 'F♯', 'G#': 'A♭', 'A#': 'B♭' };
-export type KeyOption = { id: string; label: string; key?: string; scale?: 'major' | 'minor' };
-/** "Qualquer tom" + 24 tons (maior e menor), na ordem cromática. */
+export type KeyOption = { id: string; label: string; a11y: string; key?: string; scale?: 'major' | 'minor'; camelot?: string };
+const camelotOrder = (code: string) => Number(code.slice(0, -1)) * 2 + (code.endsWith('B') ? 1 : 0);
+/** "Qualquer tom" + 24 tons na ordem da roda Camelot (1A, 1B, 2A…), cada um com o nome: `Lá menor · 8A`. */
 export const KEY_OPTIONS: KeyOption[] = [
-  { id: 'any', label: 'Qualquer tom' },
-  ...NOTES.flatMap(note => {
-    const name = NOTE_LABELS[note] ?? note;
-    return [
-      { id: `${note}:major`, label: name, key: note, scale: 'major' as const },
-      { id: `${note}:minor`, label: `${name}m`, key: note, scale: 'minor' as const },
-    ];
-  }),
+  { id: 'any', label: 'Qualquer tom', a11y: 'Qualquer tom' },
+  ...NOTES.flatMap(note => (['minor', 'major'] as const).map(scale => {
+    const camelot = camelotOf(note, scale);
+    const name = keyName(note, scale);
+    return { id: `${note}:${scale}`, label: formatKey(name, camelot), a11y: `Tom: ${name}, Camelot ${camelot}`, key: note, scale, camelot };
+  })).sort((a, b) => camelotOrder(a.camelot) - camelotOrder(b.camelot)),
 ];
 
 export type AcervoFilters = { chip: AcervoChip; bpm: string; key: string };
@@ -247,6 +252,14 @@ export function acervoItemQuery(input: { query?: string; pack?: string; filters:
   };
 }
 
+/** `Buscando “loop” · 115–125 BPM (ou o número no nome)` quando o Acervo leu um andamento na busca. */
+export function interpretedLabel(interpreted: { text: string; bpmMin?: number; bpmMax?: number; strict: boolean } | undefined): string | undefined {
+  if (!interpreted || interpreted.bpmMin === undefined || interpreted.bpmMax === undefined) return undefined;
+  const range = `${Math.round(interpreted.bpmMin)}–${Math.round(interpreted.bpmMax)} BPM${interpreted.strict ? '' : ' (ou o número no nome)'}`;
+  const words = interpreted.text.trim();
+  return words ? `Buscando “${words}” · ${range}` : `Buscando ${range}`;
+}
+
 /** Filtros ativos além do tipo (para o selo do botão "Filtros"). */
 export function activeFilterCount(filters: AcervoFilters): number {
   return Number(filters.bpm !== 'any') + Number(filters.key !== 'any');
@@ -265,6 +278,7 @@ const TYPE_BADGES: Partial<Record<LibraryCatalogItemType, string>> = {
 
 export function typeBadge(track: LibraryTrack): string {
   if (track.itemType) return TYPE_BADGES[track.itemType] ?? track.itemType;
+  if (track.recording) return 'Gravação';
   return track.source === 'device' ? 'Arquivo' : track.source === 'acervo' ? 'Som' : 'Faixa';
 }
 
@@ -273,18 +287,22 @@ export function isPlayable(track: LibraryTrack): boolean {
   return !track.itemType || track.itemType === 'sample' || track.itemType === 'loop' || track.itemType === 'ir';
 }
 
+/** Duração no formato único do app (`0:09`, `3:42`); nada quando desconhecida. Menos de 1 s vira `0:01`, nunca `0:00`. */
 export function formatDuration(seconds?: number): string | undefined {
   if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return undefined;
-  if (seconds < 10) return `${seconds.toFixed(1).replace('.', ',')} s`;
-  const total = Math.round(seconds);
-  const minutes = Math.floor(total / 60);
-  return `${minutes}:${String(total % 60).padStart(2, '0')}`;
+  return formatClock(Math.max(1, seconds));
 }
 
+/** `124,0 BPM` (mesmo formato do deck); nada quando o BPM não é confiável ou não existe. */
 export function formatBpm(bpm?: number): string | undefined {
   if (!bpm || !Number.isFinite(bpm)) return undefined;
-  const rounded = Math.round(bpm * 10) / 10;
-  return `${Number.isInteger(rounded) ? rounded : rounded.toFixed(1).replace('.', ',')} BPM`;
+  return formatTempo(bpm);
+}
+
+/** `Lá menor · 8A` (ou só o Camelot quando o nome não é conhecido). */
+export function trackKeyLabel(track: LibraryTrack): string | undefined {
+  if (!track.key && !track.keyName) return undefined;
+  return formatKey(track.keyName, track.key) || undefined;
 }
 
 export function formatBytes(bytes?: number): string | undefined {
@@ -299,7 +317,7 @@ export function trackMetaParts(track: LibraryTrack): string[] {
   const origin = track.source === 'acervo' ? track.packName
     : track.source === 'device' ? formatBytes(track.bytes) ?? track.fileFormat?.toUpperCase()
       : [track.artist, track.album].filter(Boolean).join(' — ') || undefined;
-  return [formatBpm(track.bpm), track.key || undefined, formatDuration(track.durationSecs), origin].filter((part): part is string => !!part);
+  return [formatBpm(track.bpm), trackKeyLabel(track), formatDuration(track.durationSecs), origin].filter((part): part is string => !!part);
 }
 
 export function trackA11yLabel(track: LibraryTrack): string {
@@ -318,7 +336,7 @@ export function previewWindow(track: LibraryTrack): { startSecs: number; maxSecs
 export const trackKey = (track: LibraryTrack) => `${track.source}:${track.id}`;
 
 /** Junta uma página nova sem repetir itens; um cursor que não anda encerra a paginação. */
-export function mergePage(previous: { tracks: LibraryTrack[] }, next: { tracks: LibraryTrack[]; nextCursor: string | null }, cursor: string | null) {
+export function mergePage(previous: { tracks: LibraryTrack[] }, next: LibraryTrackPage, cursor: string | null) {
   const keys = new Set(previous.tracks.map(trackKey));
   const added = next.tracks.filter(track => {
     const key = trackKey(track);
@@ -365,6 +383,26 @@ export function localTrack(file: { uri: string; name: string; size?: number | nu
     id: file.uri, source: 'device', title: stripExtension(file.name) || file.name, localUri: file.uri,
     fileFormat: extensionOf(file.name) || undefined, bytes: file.size ?? undefined,
     mimeType: audioMime(file.name, file.mimeType), coverSeed: `device:${file.name}`,
+  };
+}
+
+const RECORDING_MODES: Record<string, string> = {
+  dj: 'DJ', pads: 'Pads', instrumentos: 'Instrumentos', codigo: 'Código', estudio: 'Estúdio', master: 'Gravação',
+};
+
+/**
+ * Gravação do Sarau (`documents/recordings/sarau-<modo>-<yyyyMMdd-HHmmss>.wav`) como item de
+ * "Neste aparelho": título "DJ · 26/11 14:03", tipo Gravação, usável como sample ou faixa.
+ */
+export function recordingTrack(file: { uri: string; name: string; size?: number | null; modified?: number | null; durationSecs?: number | null }): LibraryTrack {
+  const match = /^sarau-([a-z0-9-]+?)-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})\d{2}(?:-\d{3})?\.wav$/i.exec(file.name);
+  const mode = match ? RECORDING_MODES[match[1]] ?? match[1][0].toUpperCase() + match[1].slice(1) : 'Gravação';
+  const when = match ? `${match[4]}/${match[3]} ${match[5]}:${match[6]}`
+    : file.modified ? new Date(file.modified).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }).replace(',', '') : '';
+  return {
+    id: file.uri, source: 'device', title: when ? `${mode} · ${when}` : stripExtension(file.name) || file.name, localUri: file.uri,
+    fileFormat: 'wav', bytes: file.size ?? undefined, mimeType: 'audio/wav', recording: true,
+    durationSecs: file.durationSecs ?? undefined, coverSeed: `recording:${file.name}`,
   };
 }
 

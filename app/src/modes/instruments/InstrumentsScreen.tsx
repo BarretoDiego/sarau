@@ -10,6 +10,7 @@ import { ControlButton, Fader } from '../../ui/controls';
 import { useMasterRecording } from '../../ui/record-button';
 import { usePaletteFor } from '../../ui/cover';
 import { Screen, TopBar } from '../../ui/screen';
+import { LibrarySheet } from '../../ui/library/LibrarySheet';
 import { Sheet } from '../../ui/sheet';
 import { GlassSurface } from '../../vendor/vitrola/glass';
 import { usePalette } from '../../vendor/vitrola/primitives';
@@ -183,7 +184,7 @@ export function InstrumentsScreen() {
       </Sheet> : null}
       {active && soundSlot ? <SoundBrowser slot={soundSlot} state={soundState} controller={sounds.controller} kitReady={kitReady}
         onClose={() => setSoundSlot(null)} onPreviewSynth={option => previewSynth(audio, option)} /> : null}
-      {active && pieceLibrary !== null ? <Sheet visible title={`Som de ${DRUM_PIECES[pieceLibrary].name}`} heightRatio={horizontal ? 0.92 : 0.84}
+      {active && pieceLibrary !== null ? <LibrarySheet visible title={`Som de ${DRUM_PIECES[pieceLibrary].name}`}
         onClose={() => setPieceLibrary(null)}>
         {drumNames[pieceLibrary] ? <View style={styles.pieceRestore}>
           <Text numberOfLines={1} style={[styles.pieceSample, { color: theme.muted }]}>Agora: {drumNames[pieceLibrary]}</Text>
@@ -202,7 +203,7 @@ export function InstrumentsScreen() {
             setPieceLibrary(null);
             void sounds.controller.assignDrumPiece(piece, library.trackSource(track), track.title);
           }} />
-      </Sheet> : null}
+      </LibrarySheet> : null}
       {active && showTempo ? <Sheet visible title="Andamento" heightRatio={compact ? 0.74 : 0.42} onClose={() => setShowTempo(false)}>
         <View style={styles.tempo}>
           <Text style={[styles.bpm, { color: theme.ink }]}>{tempoText}</Text>

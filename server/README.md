@@ -111,7 +111,7 @@ Tudo exige `Authorization: Bearer` salvo manifesto, `/healthz` e as rotas públi
 | `GET /v1/me` | Aparelho, papel, usuário |
 | `GET /v1/packs?q=&license=&limit=&cursor=` | Packs com contagem por tipo e tamanho |
 | `GET /v1/packs/:id` · `GET /v1/packs/:id/manifest` | Detalhe · lista `{itemId, path, sha256, size, type}` |
-| `GET /v1/items?q=&type=&tags=&bpmMin=&bpmMax=&bpmHalfDouble=1&key=&scale=&durMax=&pack=&fav=1&analysis=&sort=name\|bpm\|recent\|duration&limit=&cursor=` | Busca facetada (`durMax` em segundos; `key` aceita `A`, `F#`, `Gb`) |
+| `GET /v1/items?q=&type=&tags=&bpmMin=&bpmMax=&bpmHalfDouble=1&key=&scale=&durMax=&pack=&fav=1&analysis=&sort=name\|bpm\|recent\|duration&limit=&cursor=` | Busca facetada (`durMax` em segundos; `key` aceita `A`, `F#`, `Gb`). `q` entende andamento: `loop 120` (nome ou BPM ±4 %), `120 bpm` e `90-100` (BPM estrito). BPM e tom só aparecem e só casam nos filtros quando confiáveis: loop com confiança de BPM ≥ 0,45, sample ≥ 4 s com ≥ 0,6; tom com confiança ≥ 0,7 em loops e samples ≥ 4 s (`bpmConfidence`/`keyConfidence` vêm sempre). A 1ª página traz `countsByType` (mesma busca e filtros, sem `type`) e, se `q` tinha andamento, `query {text,bpmMin,bpmMax,strict}` |
 | `GET /v1/items/:id` | Item (schema §5.2 + `analysis.status`) |
 | `GET /v1/items/:id/preview` | MVP: transmite o original com `Range` (`X-Sarau-Preview: original`) |
 | `GET /v1/items/:id/peaks` | Picos de 3 bandas + beatgrid do `ssa-analysis` (JSON) |

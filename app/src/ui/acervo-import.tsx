@@ -14,7 +14,7 @@ import { ActionButton, BackHeader, Chip, ChipRow, StatusBlock } from './library/
 export function AcervoImport({ track, onBack, onDone }: { track: LibraryTrack; onBack: () => void; onDone: (packId?: string) => void }) {
   const library = useLibrary();
   const theme = usePalette();
-  const [form, setForm] = useState<ImportForm>({ pack: DEFAULT_IMPORT_PACK, license: 'personal', kind: 'auto' });
+  const [form, setForm] = useState<ImportForm>({ pack: track.recording ? 'Gravações do Sarau' : DEFAULT_IMPORT_PACK, license: 'personal', kind: 'auto' });
   const [progress, setProgress] = useState<number | null>(null);
   const [result, setResult] = useState<{ ok: boolean; message: string; packId?: string } | null>(null);
   const abort = useRef<AbortController | null>(null);

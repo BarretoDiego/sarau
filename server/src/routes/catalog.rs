@@ -18,10 +18,12 @@ use tokio::io::AsyncWriteExt;
 use crate::analysis::normalize_tonic;
 use crate::auth::Device;
 use crate::catalog::{
-    enqueue_analysis, get_item, item_json, visibility_clause, ITEM_COLUMNS, ITEM_TYPES,
+    enqueue_analysis, get_item, item_json, key_visible_sql, visibility_clause, visible_bpm_sql,
+    ITEM_COLUMNS, ITEM_TYPES,
 };
 use crate::error::{json_response, ApiError, ApiResult};
 use crate::http::files::{content_type_for, serve_file, ServeOptions};
+use crate::search::parse_query;
 use crate::state::SharedState;
 use crate::util::{extension_of, is_sha256_hex};
 
@@ -228,7 +230,31 @@ fn truthy(s: Option<&str>) -> bool {
     matches!(s, Some("1" | "true" | "yes"))
 }
 
+/// A `WHERE` fragment and its bound values.
+type Condition = (String, Vec<SqlValue>);
+
+fn number_range_condition(expr: &str, lo: f64, hi: f64, half_double: bool) -> Condition {
+    if half_double {
+        (
+            format!(" AND ({expr} BETWEEN ? AND ? OR {expr} * 2 BETWEEN ? AND ? OR {expr} / 2 BETWEEN ? AND ?)"),
+            (0..3)
+                .flat_map(|_| [SqlValue::Real(lo), SqlValue::Real(hi)])
+                .collect(),
+        )
+    } else {
+        (
+            format!(" AND {expr} BETWEEN ? AND ?"),
+            vec![SqlValue::Real(lo), SqlValue::Real(hi)],
+        )
+    }
+}
+
 /// `GET /v1/items` — faceted search.
+///
+/// `q` understands tempo (`loop 120`, `120 bpm`, `90-100`, see [`crate::search`]); BPM and key
+/// filters only match confident values ([`crate::catalog::bpm_visible`]). The first page also
+/// carries `countsByType` (same search and filters, ignoring `type`) and, when `q` mentioned a
+/// tempo, `query` with the words and BPM window that were applied.
 pub async fn search_items(
     State(state): State<SharedState>,
     device: Device,
@@ -237,19 +263,32 @@ pub async fn search_items(
     let owner = device.is_owner();
     let user = device.user_id.clone();
     let (limit, offset) = page(q.limit, q.cursor.as_deref());
-    let mut sql = format!(
-        "SELECT {ITEM_COLUMNS} FROM items i JOIN packs p ON p.id = i.pack_id WHERE i.deleted = 0 AND {}",
-        visibility_clause(owner)
-    );
-    let mut args: Vec<SqlValue> = Vec::new();
+    let bpm_expr = visible_bpm_sql();
+    let key_cond = key_visible_sql();
+    let mut conds: Vec<Condition> = Vec::new();
 
-    if let Some(text) = q.q.as_deref() {
-        for word in text.split_whitespace().take(8) {
-            sql.push_str(" AND (i.name LIKE ? ESCAPE '\\' OR i.path LIKE ? ESCAPE '\\')");
-            args.push(SqlValue::Text(like(word)));
-            args.push(SqlValue::Text(like(word)));
-        }
+    let parsed = parse_query(q.q.as_deref().unwrap_or_default(), 8);
+    for word in &parsed.words {
+        conds.push((
+            " AND (i.name LIKE ? ESCAPE '\\' OR i.path LIKE ? ESCAPE '\\')".into(),
+            vec![SqlValue::Text(like(word)), SqlValue::Text(like(word))],
+        ));
     }
+    for (text, (lo, hi)) in &parsed.loose {
+        conds.push((
+            format!(" AND (i.name LIKE ? ESCAPE '\\' OR i.path LIKE ? ESCAPE '\\' OR {bpm_expr} BETWEEN ? AND ?)"),
+            vec![
+                SqlValue::Text(like(text)),
+                SqlValue::Text(like(text)),
+                SqlValue::Real(*lo),
+                SqlValue::Real(*hi),
+            ],
+        ));
+    }
+    if let Some((lo, hi)) = parsed.bpm {
+        conds.push(number_range_condition(&bpm_expr, lo, hi, false));
+    }
+    let mut type_cond: Option<Condition> = None;
     if let Some(types) = q.item_type.as_deref().filter(|s| !s.is_empty()) {
         let types: Vec<&str> = types
             .split(',')
@@ -262,11 +301,13 @@ pub async fn search_items(
                 format!("unknown item type {bad:?}"),
             ));
         }
-        sql.push_str(&format!(
-            " AND i.type IN ({})",
-            vec!["?"; types.len()].join(",")
+        type_cond = Some((
+            format!(" AND i.type IN ({})", vec!["?"; types.len()].join(",")),
+            types
+                .into_iter()
+                .map(|t| SqlValue::Text(t.to_string()))
+                .collect(),
         ));
-        args.extend(types.into_iter().map(|t| SqlValue::Text(t.to_string())));
     }
     let tag_list = [q.tags.as_deref(), q.tag.as_deref()]
         .into_iter()
@@ -276,35 +317,27 @@ pub async fn search_items(
         .filter(|t| !t.is_empty())
         .collect::<Vec<_>>();
     for tag in tag_list {
-        sql.push_str(
-            " AND EXISTS (SELECT 1 FROM item_tags t WHERE t.item_id = i.id AND (t.tag = ? OR t.tag LIKE ? ESCAPE '\\'))",
-        );
-        args.push(SqlValue::Text(tag.clone()));
-        args.push(SqlValue::Text(format!(
-            "{}/%",
-            tag.replace('%', "\\%").replace('_', "\\_")
-        )));
+        let prefix = format!("{}/%", tag.replace('%', "\\%").replace('_', "\\_"));
+        conds.push((
+            " AND EXISTS (SELECT 1 FROM item_tags t WHERE t.item_id = i.id AND (t.tag = ? OR t.tag LIKE ? ESCAPE '\\'))".into(),
+            vec![SqlValue::Text(tag), SqlValue::Text(prefix)],
+        ));
     }
     if q.bpm_min.is_some() || q.bpm_max.is_some() {
-        let lo = q.bpm_min.unwrap_or(0.0);
-        let hi = q.bpm_max.unwrap_or(10_000.0);
-        if truthy(q.bpm_half_double.as_deref()) {
-            sql.push_str(" AND (i.bpm BETWEEN ? AND ? OR i.bpm * 2 BETWEEN ? AND ? OR i.bpm / 2 BETWEEN ? AND ?)");
-            for _ in 0..3 {
-                args.push(SqlValue::Real(lo));
-                args.push(SqlValue::Real(hi));
-            }
-        } else {
-            sql.push_str(" AND i.bpm BETWEEN ? AND ?");
-            args.push(SqlValue::Real(lo));
-            args.push(SqlValue::Real(hi));
-        }
+        conds.push(number_range_condition(
+            &bpm_expr,
+            q.bpm_min.unwrap_or(0.0),
+            q.bpm_max.unwrap_or(10_000.0),
+            truthy(q.bpm_half_double.as_deref()),
+        ));
     }
     if let Some(key) = q.key.as_deref().filter(|s| !s.is_empty()) {
         let tonic = normalize_tonic(key)
             .ok_or_else(|| ApiError::BadRequest("invalid_key", format!("unknown key {key:?}")))?;
-        sql.push_str(" AND i.key_tonic = ?");
-        args.push(SqlValue::Text(tonic));
+        conds.push((
+            format!(" AND i.key_tonic = ? AND {key_cond}"),
+            vec![SqlValue::Text(tonic)],
+        ));
     }
     if let Some(scale) = q.scale.as_deref().filter(|s| !s.is_empty()) {
         if scale != "major" && scale != "minor" {
@@ -313,36 +346,77 @@ pub async fn search_items(
                 "scale must be major or minor".into(),
             ));
         }
-        sql.push_str(" AND i.key_scale = ?");
-        args.push(SqlValue::Text(scale.to_string()));
+        conds.push((
+            format!(" AND i.key_scale = ? AND {key_cond}"),
+            vec![SqlValue::Text(scale.to_string())],
+        ));
     }
     if let Some(d) = q.dur_max {
-        sql.push_str(" AND i.duration_ms <= ?");
-        args.push(SqlValue::Real(d * 1000.0));
+        conds.push((
+            " AND i.duration_ms <= ?".into(),
+            vec![SqlValue::Real(d * 1000.0)],
+        ));
     }
     if let Some(p) = q.pack.as_deref().filter(|s| !s.is_empty()) {
-        sql.push_str(" AND i.pack_id = ?");
-        args.push(SqlValue::Text(p.to_string()));
+        conds.push((
+            " AND i.pack_id = ?".into(),
+            vec![SqlValue::Text(p.to_string())],
+        ));
     }
     if let Some(a) = q.analysis.as_deref().filter(|s| !s.is_empty()) {
-        sql.push_str(" AND i.analysis_status = ?");
-        args.push(SqlValue::Text(a.to_string()));
+        conds.push((
+            " AND i.analysis_status = ?".into(),
+            vec![SqlValue::Text(a.to_string())],
+        ));
     }
     if truthy(q.fav.as_deref()) {
-        sql.push_str(
-            " AND EXISTS (SELECT 1 FROM favorites f WHERE f.item_id = i.id AND f.user_id = ?)",
-        );
-        args.push(SqlValue::Text(user));
+        conds.push((
+            " AND EXISTS (SELECT 1 FROM favorites f WHERE f.item_id = i.id AND f.user_id = ?)"
+                .into(),
+            vec![SqlValue::Text(user)],
+        ));
     }
-    let order = match q.sort.as_deref() {
-        Some("bpm") => "i.bpm IS NULL, i.bpm, i.name COLLATE NOCASE",
-        Some("recent") => "i.created_at DESC",
-        Some("duration") => "i.duration_ms IS NULL, i.duration_ms",
-        _ => "i.name COLLATE NOCASE, i.id",
+
+    let from = format!(
+        "FROM items i JOIN packs p ON p.id = i.pack_id WHERE i.deleted = 0 AND {}",
+        visibility_clause(owner)
+    );
+    let build = |with_type: bool| {
+        let mut sql = String::new();
+        let mut args: Vec<SqlValue> = Vec::new();
+        for (fragment, values) in conds.iter().chain(type_cond.iter().filter(|_| with_type)) {
+            sql.push_str(fragment);
+            args.extend(values.iter().cloned());
+        }
+        (sql, args)
     };
-    sql.push_str(&format!(" ORDER BY {order} LIMIT ? OFFSET ?"));
+    let order = match q.sort.as_deref() {
+        Some("bpm") => format!("{bpm_expr} IS NULL, {bpm_expr}, i.name COLLATE NOCASE"),
+        Some("recent") => "i.created_at DESC".into(),
+        Some("duration") => "i.duration_ms IS NULL, i.duration_ms".into(),
+        _ => "i.name COLLATE NOCASE, i.id".into(),
+    };
+    let (filter, mut args) = build(true);
+    let sql = format!("SELECT {ITEM_COLUMNS} {from}{filter} ORDER BY {order} LIMIT ? OFFSET ?");
     args.push(SqlValue::Integer(limit + 1));
     args.push(SqlValue::Integer(offset));
+    // Facet counts only on the first page (the chips show them; later pages reuse them).
+    let counts_query = (offset == 0).then(|| {
+        let (filter, args) = build(false);
+        (
+            format!("SELECT i.type, COUNT(*) {from}{filter} GROUP BY i.type"),
+            args,
+        )
+    });
+    let interpreted = parsed.has_tempo().then(|| {
+        let window = parsed.bpm.or_else(|| parsed.loose.first().map(|(_, w)| *w));
+        json!({
+            "text": parsed.words.join(" "),
+            "bpmMin": window.map(|w| w.0),
+            "bpmMax": window.map(|w| w.1),
+            "strict": parsed.bpm.is_some(),
+        })
+    });
 
     let body = state
         .db
@@ -353,10 +427,25 @@ pub async fn search_items(
                 .collect::<Result<_, _>>()?;
             let more = items.len() as i64 > limit;
             items.truncate(usize::try_from(limit).unwrap_or(0));
-            Ok(json!({
+            let mut body = json!({
                 "items": items,
                 "nextCursor": if more { Some((offset + limit).to_string()) } else { None },
-            }))
+            });
+            if let Some((sql, args)) = counts_query {
+                let mut stmt = c.prepare(&sql)?;
+                let mut counts = serde_json::Map::new();
+                for row in stmt.query_map(params_from_iter(args), |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+                })? {
+                    let (t, n) = row?;
+                    counts.insert(t, json!(n));
+                }
+                body["countsByType"] = Value::Object(counts);
+            }
+            if let Some(interpreted) = interpreted {
+                body["query"] = interpreted;
+            }
+            Ok(body)
         })
         .await?;
     Ok(json_response(StatusCode::OK, &body))

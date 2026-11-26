@@ -2,7 +2,8 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { DEMO_MODE } from '../config/env';
 import type { TrackSource } from '../engine/types';
 import { connectionStore, type SarauServerConnection, type VitrolaConnection } from '../pairing/store';
-import { createAcervoClient, toCamelot, type AcervoItem, type AcervoPack } from './acervo';
+import { createAcervoClient, type AcervoItem, type AcervoPack } from './acervo';
+import { camelotOf, keyName, parseCamelot } from './keys';
 import { acervoItemQuery, SOURCE_TITLES, vitrolaSections, type AcervoFilters, type VitrolaSection } from './browser-model';
 import { DEMO_TRACKS, demoCrates } from './demo-library';
 import {
@@ -91,9 +92,18 @@ function fromAcervo(item: AcervoItem, packNames: ReadonlyMap<string, string>): L
     album: packName, tags: item.tags, fileFormat: item.format?.container ?? undefined, contentHash: item.sha256, bytes: item.size,
     durationSecs: item.format?.durationMs ? item.format.durationMs / 1000 : undefined,
     bpm: item.analysis?.bpm ?? undefined,
-    key: item.analysis?.camelot || toCamelot(item.analysis?.key ?? undefined, item.analysis?.scale ?? undefined) || undefined,
+    ...acervoKey(item),
     coverSeed: item.packId ?? item.id,
   };
+}
+
+/** Camelot + nome em pt-BR (`8A`, `Lá menor`) do que o Acervo mandou; nada quando ele não mandou tom. */
+function acervoKey(item: AcervoItem): Pick<LibraryTrack, 'key' | 'keyName'> {
+  const analysis = item.analysis;
+  const parsed = analysis?.key ? { tonic: analysis.key, scale: analysis.scale ?? 'major' } : parseCamelot(analysis?.camelot);
+  const camelot = analysis?.camelot || (parsed ? camelotOf(parsed.tonic, parsed.scale) : '');
+  const name = parsed ? keyName(parsed.tonic, parsed.scale) : '';
+  return { ...(camelot ? { key: camelot } : {}), ...(name ? { keyName: name } : {}) };
 }
 
 const fold = (value: string) => value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
@@ -157,7 +167,14 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     // Os nomes dos packs completam a linha de cada som; a falha deles não bloqueia a busca.
     const [page] = await Promise.all([acervo.items(acervoItemQuery(input)), acervoPacks().catch(() => [])]);
     const names = packCache.current?.names ?? new Map<string, string>();
-    return { tracks: page.items.map(item => fromAcervo(item, names)), nextCursor: page.nextCursor };
+    const echo = page.query;
+    return {
+      tracks: page.items.map(item => fromAcervo(item, names)), nextCursor: page.nextCursor, counts: page.counts,
+      interpreted: echo ? {
+        text: echo.text ?? '', strict: !!echo.strict,
+        ...(typeof echo.bpmMin === 'number' ? { bpmMin: echo.bpmMin } : {}), ...(typeof echo.bpmMax === 'number' ? { bpmMax: echo.bpmMax } : {}),
+      } : undefined,
+    };
   }, [acervo, acervoPacks]);
 
   const vitrolaRandom = useCallback(async () => {

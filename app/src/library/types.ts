@@ -21,8 +21,10 @@ export type LibraryTrack = {
   contentHash?: string;
   /** Tamanho do arquivo em bytes, quando conhecido. */
   bytes?: number;
-  /** Camelot (8A, 10B…). */
+  /** Camelot (8A, 10B…). Ausente quando o Acervo não confia na análise (one-shots, ambiências). */
   key?: string;
+  /** Nome do tom em pt-BR (`Lá menor`), mostrado junto do Camelot. */
+  keyName?: string;
   /** Semente da paleta derivada da capa (mesma regra do Vitrola: coverArt/album/artist/title). */
   coverSeed: string;
   /** URL de capa (pode carregar credencial OpenSubsonic: só para `expo-image`, nunca para log). */
@@ -31,6 +33,8 @@ export type LibraryTrack = {
   localUri?: string;
   /** MIME do arquivo local, quando o sistema informou. */
   mimeType?: string;
+  /** Gravação feita pelo próprio Sarau (botão Gravar), na fonte `device`. */
+  recording?: boolean;
 };
 
 export type LibraryCollection = {
@@ -48,4 +52,13 @@ export type LibraryCollection = {
   attribution?: string;
 };
 
-export type LibraryTrackPage = { tracks: LibraryTrack[]; nextCursor: string | null };
+/** Como o Acervo entendeu a busca (`loop 120` → palavras `loop` + 115–125 BPM). */
+export type InterpretedQuery = { text: string; bpmMin?: number; bpmMax?: number; strict: boolean };
+
+export type LibraryTrackPage = {
+  tracks: LibraryTrack[];
+  nextCursor: string | null;
+  /** Quantos itens de cada tipo casam com a busca e os filtros atuais (ignorando o tipo). */
+  counts?: Partial<Record<LibraryCatalogItemType, number>>;
+  interpreted?: InterpretedQuery;
+};
