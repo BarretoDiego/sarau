@@ -10,10 +10,30 @@ import { Screen, TopBar } from '../../ui/screen';
 import { Sheet } from '../../ui/sheet';
 import { GlassSurface } from '../../vendor/vitrola/glass';
 import { usePalette } from '../../vendor/vitrola/primitives';
+import { useLibrary } from '../../library/provider';
+import { LibraryPanel } from '../../ui/library-panel';
 import { DrumInstrument } from './DrumInstrument';
+import { DRUM_PIECES } from './drum-pattern';
 import { MelodicInstrument } from './MelodicInstrument';
 import { encodeInstrumentMidi } from './instrument-midi';
+import type { InstrumentPlayback } from './instrument-playback';
 import { useInstruments } from './instrument-session';
+import { useInstrumentSounds } from './instrument-sounds';
+import { stringVoicing } from './melodic-theory';
+import { SoundBrowser } from './SoundBrowser';
+import type { SoundOption, SoundSlot } from './sound-catalog';
+import { SoundButton, ToneControls } from './SoundControls';
+
+/** Prévia de um timbre sintetizado: uma frase curta na própria voz (só quando ela é a voz em uso). */
+function previewSynth(audio: InstrumentPlayback, option: SoundOption) {
+  if (!audio.enabled) return;
+  if (option.voice === 'drums') {
+    audio.playNotes([0, 2, 1, 2].map((note, step) => ({ voice: 'drums', note, velocity: 0.8, offsetMs: step * 180 })));
+    return;
+  }
+  const notes = option.voice === 'piano' ? [60, 64, 67, 72] : stringVoicing(option.voice, { root: 0, quality: 'major' });
+  audio.playNotes(notes.map((note, step) => ({ voice: option.voice, note, velocity: 0.75, offsetMs: step * (option.voice === 'piano' ? 140 : 30), durationMs: 900 })));
+}
 
 const INSTRUMENTS = [
   { id: 'keys', label: 'Teclas' },
@@ -36,6 +56,13 @@ export function InstrumentsScreen() {
   const [showTake, setShowTake] = useState(false);
   const artwork = usePaletteFor(ARTWORK[instrument]);
   const { kit, prepare, audio, error, recording, toggleRecording, take, playingTake, playTake } = useInstruments();
+  const library = useLibrary();
+  const kitReady = kit === 'ready' || kit === 'demo';
+  const sounds = useInstrumentSounds(kitReady);
+  const [soundSlot, setSoundSlot] = useState<SoundSlot | null>(null);
+  const [pieceLibrary, setPieceLibrary] = useState<number | null>(null);
+  const soundState = sounds.state;
+  const drumNames = Object.fromEntries(Object.entries(soundState.prefs.drumPieces).map(([piece, sample]) => [piece, sample?.title]));
   const landscape = width > height;
   const horizontal = landscape && width - insets.left - insets.right >= 566;
   const compact = width < 410 || horizontal || fontScale >= 1.3 || Boolean(take);
@@ -55,6 +82,8 @@ export function InstrumentsScreen() {
     if (!active) {
       setShowTempo(false);
       setShowTake(false);
+      setSoundSlot(null);
+      setPieceLibrary(null);
     }
   }, [active, kit, prepare]);
 
@@ -108,8 +137,18 @@ export function InstrumentsScreen() {
           return (
             <View key={id} style={!visible && styles.hidden} pointerEvents={playing ? 'auto' : 'none'}
               accessibilityElementsHidden={!playing} importantForAccessibility={playing ? 'auto' : 'no-hide-descendants'}>
-              {id === 'drums' ? <DrumInstrument audio={audio} bpm={bpm} active={playing} />
-                : <MelodicInstrument kind={id} audio={audio} bpm={bpm} active={playing} />}
+              {id === 'drums' ? <DrumInstrument audio={audio} bpm={bpm} active={playing}
+                  soundButton={<SoundButton slot="drums" state={soundState} compact={compact} onPress={() => setSoundSlot('drums')} />}
+                  tone={piece => <ToneControls slot="drums" selectedPiece={piece} tweak={soundState.prefs.tweaks.drums}
+                    onChange={tweak => sounds.controller.setTweak('drums', tweak)} />}
+                  sampleNames={drumNames} sampleBusy={soundState.drumBusy || !kitReady}
+                  onChooseSample={piece => setPieceLibrary(piece)}
+                  onResetSample={piece => void sounds.controller.resetDrumPiece(piece)} />
+                : <MelodicInstrument kind={id} audio={audio} bpm={bpm} active={playing}
+                  voice={id === 'strings' && soundState.prefs.choices.strings.voice !== 'piano' && soundState.prefs.choices.strings.voice !== 'drums'
+                    ? soundState.prefs.choices.strings.voice : 'nylon'}
+                  soundButton={<SoundButton slot={id} state={soundState} compact={width < 430} onPress={() => setSoundSlot(id)} />}
+                  tone={<ToneControls slot={id} tweak={soundState.prefs.tweaks[id]} onChange={tweak => sounds.controller.setTweak(id, tweak)} />} />}
             </View>
           );
         })}
@@ -122,6 +161,18 @@ export function InstrumentsScreen() {
             go('studio');
           }} />
         </ScrollView>
+      </Sheet> : null}
+      {active && soundSlot ? <SoundBrowser slot={soundSlot} state={soundState} controller={sounds.controller} kitReady={kitReady}
+        onClose={() => setSoundSlot(null)} onPreviewSynth={option => previewSynth(audio, option)} /> : null}
+      {active && pieceLibrary !== null ? <Sheet visible title={`Som de ${DRUM_PIECES[pieceLibrary].name}`} heightRatio={horizontal ? 0.92 : 0.84}
+        onClose={() => setPieceLibrary(null)}>
+        <LibraryPanel key={pieceLibrary} compact={horizontal} acervoOnly samplesOnly
+          targets={[{ id: 'piece', label: DRUM_PIECES[pieceLibrary].name, accessibilityLabel: `Usar como ${DRUM_PIECES[pieceLibrary].name}` }]}
+          onPick={track => {
+            const piece = pieceLibrary;
+            setPieceLibrary(null);
+            void sounds.controller.assignDrumPiece(piece, library.trackSource(track), track.title);
+          }} />
       </Sheet> : null}
       {active && showTempo ? <Sheet visible title="Andamento" heightRatio={compact ? 0.74 : 0.42} onClose={() => setShowTempo(false)}>
         <View style={styles.tempo}>

@@ -3,7 +3,10 @@ import {
   loadSarauEngineModule,
   type SarauEngineNativeModule,
 } from '../../modules/sarau-engine';
-import type { SarauEngine } from './types';
+import { Directory, Paths } from 'expo-file-system';
+import { createNativeInstrumentApi, withInstrumentApi } from './instrument-api';
+import { createNativeRecordingApi } from './recording-api';
+import type { AppEngine } from './types';
 
 export { outputChangeStoppedPlayback } from '../../modules/sarau-engine';
 
@@ -13,7 +16,8 @@ export { outputChangeStoppedPlayback } from '../../modules/sarau-engine';
  * O módulo nativo `SarauEngine` espelha a C ABI do motor (comandos JSON, atalhos para gestos,
  * snapshot, eventos `onSnapshot`/`onEngineEvent` e `getPeaks(deck)` com `ArrayBuffer`s Float32).
  * A conversão para a interface `SarauEngine` (metadados, picos, unidades) fica em
- * `createNativeSarauEngine`, uma única vez para iOS e Android.
+ * `createNativeSarauEngine`, uma única vez para iOS e Android. Os instrumentos do Acervo e a prévia
+ * da biblioteca (`InstrumentEngineApi`, `docs/instrument-zones.md` §2) ficam em `instrument-api.ts`.
  *
  * Enquanto o módulo não estiver no build (Expo Go, web, demo), `loadNativeModule` devolve null
  * e a UI usa o demo.
@@ -24,6 +28,13 @@ export function loadNativeModule(): NativeSarauModule | null {
   return loadSarauEngineModule();
 }
 
-export function createNativeEngine(mod: NativeSarauModule): SarauEngine {
-  return createNativeSarauEngine(mod);
+/** Pasta `recordings/` nos documentos do app, como caminho absoluto (o motor não entende `file://`). */
+export function recordingsDir(): string {
+  const dir = new Directory(Paths.document, 'recordings');
+  dir.create({ idempotent: true, intermediates: true });
+  return decodeURIComponent(dir.uri.replace(/^file:\/\//, ''));
+}
+
+export function createNativeEngine(mod: NativeSarauModule): AppEngine {
+  return withInstrumentApi(createNativeSarauEngine(mod), createNativeInstrumentApi(mod), createNativeRecordingApi(mod, { recordingsDir }));
 }

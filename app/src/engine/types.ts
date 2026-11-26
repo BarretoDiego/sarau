@@ -107,7 +107,105 @@ export type EngineSnapshot = {
   crossfader: number;
   /** Underruns acumulados do callback de áudio. */
   xruns: number;
+  /**
+   * Prévia da biblioteca em curso (`previewPlay`), ou null. `loading` enquanto baixa/decodifica.
+   * Opcional porque o adaptador nativo do módulo não a conhece; `useEngine()` sempre a preenche.
+   */
+  previewing?: PreviewState;
+  /** Gravação do master em curso (`startRecording`), ou null. Preenchido por `useEngine()`. */
+  recording?: RecordingState;
 };
+
+export type RecordingState = { startedAt: number; path: string } | null;
+export type RecordingResult = { path: string; durationSecs: number; bytes: number };
+
+/** Gravação do master em WAV (`recordings/sarau-<label>-<yyyyMMdd-HHmmss>.wav` nos documentos do app). */
+export interface RecordingEngineApi {
+  /** `label` vira o `<mode>` do nome do arquivo (padrão "master"). Rejeita se já estiver gravando. */
+  startRecording(label?: string): Promise<{ path: string }>;
+  stopRecording(): Promise<RecordingResult>;
+  getRecording(): RecordingState;
+  subscribeRecording(listener: (state: RecordingState) => void): () => void;
+}
+
+/** Nome do arquivo de uma gravação (hora local). */
+export function recordingFileName(label: string, at: Date): string {
+  const safe = label.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'master';
+  const two = (n: number) => String(n).padStart(2, '0');
+  const stamp = `${at.getFullYear()}${two(at.getMonth() + 1)}${two(at.getDate())}-${two(at.getHours())}${two(at.getMinutes())}${two(at.getSeconds())}`;
+  return `sarau-${safe}-${stamp}.wav`;
+}
+
+/** Vozes de instrumento do motor (pads 128–143 bateria, 144+ melódicas; `docs/instrument-zones.md` §2). */
+export type InstrumentVoiceId = 'piano' | 'nylon' | 'steel' | 'electric' | 'bass' | 'strings' | 'drums';
+
+/** Uma zona de sample já baixada (caminho local), no formato do comando `loadInstrumentZones`. */
+export type InstrumentZone = {
+  path: string;
+  lokey: number;
+  hikey: number;
+  rootKey: number;
+  lovel: number;
+  hivel: number;
+  tuneCents: number;
+  gainDb: number;
+  /** Bateria: peça deduzida pelo servidor (fora da bateria, null). */
+  piece?: DrumPiece | null;
+  /** Round-robin: posição 1-based e tamanho do ciclo; faixa aleatória 0..1. */
+  seqPosition?: number;
+  seqLength?: number;
+  randLo?: number;
+  randHi?: number;
+  /** Loop em frames do sample. */
+  loopMode?: InstrumentLoopMode;
+  loopStart?: number | null;
+  loopEnd?: number | null;
+};
+
+export type DrumPiece = 'kick' | 'snare' | 'closedHat' | 'openHat' | 'floorTom' | 'rackTom' | 'clap' | 'crash' | 'ride' | 'other';
+export type InstrumentLoopMode = 'no_loop' | 'one_shot' | 'loop_continuous' | 'loop_sustain';
+/** Peças do app, na ordem dos pads 128 + índice. */
+export const APP_DRUM_PIECES = ['kick', 'snare', 'closedHat', 'openHat', 'floorTom', 'rackTom', 'clap', 'crash'] as const satisfies readonly DrumPiece[];
+
+export type { DrumPieceTweak, VoiceTweak } from './instrument-params.ts';
+import type { VoiceTweak } from './instrument-params.ts';
+
+export type PreviewOptions = { startSecs?: number; maxSecs?: number };
+/** `key` identifica a origem (ver `previewKey`): cacheKey da URL, caminho do arquivo ou id demo. */
+export type PreviewState = { key: string; loading: boolean } | null;
+
+/** Chave estável de uma origem, sem credenciais (para comparar com `previewing.key`). */
+export function previewKey(source: TrackSource): string {
+  return source.kind === 'url' ? source.cacheKey : source.kind === 'file' ? source.path : `demo:${source.id}`;
+}
+
+/**
+ * Instrumentos do Acervo e prévia da biblioteca. Separado de `SarauEngine` para que o adaptador
+ * do módulo nativo continue válido; `useEngine()` devolve `AppEngine` (os dois).
+ */
+export interface InstrumentEngineApi {
+  /**
+   * Troca o timbre sintetizado de `voice` pelas zonas (arquivos locais). Resolve quando o motor
+   * terminou de decodificar (`instrumentVoiceReady`) e rejeita em `instrumentVoiceFailed`.
+   * Até lá o timbre anterior continua tocando.
+   */
+  loadInstrumentZones(voice: InstrumentVoiceId, zones: readonly InstrumentZone[]): Promise<{ zones: number }>;
+  /** Volta `voice` ao timbre sintetizado do Sarau. */
+  resetInstrumentVoice(voice: InstrumentVoiceId): void;
+  /**
+   * Volume, ataque e liberação da voz (e volume/afinação por peça na bateria). Vale para o timbre
+   * atual; chame de novo depois de trocar de som. Ajuste neutro não envia nada ao motor.
+   */
+  setInstrumentVoiceParams(voice: InstrumentVoiceId, tweak: VoiceTweak): void;
+  /** Ouve uma origem numa voz reservada (fora de decks e pads). Uma nova prévia corta a anterior. */
+  previewPlay(source: TrackSource, options?: PreviewOptions): void;
+  previewStop(): void;
+  /** Avisa a cada mudança da prévia (mais barato que assinar o snapshot de 60 Hz). */
+  subscribePreview(listener: (state: PreviewState) => void): () => void;
+  getPreview(): PreviewState;
+}
+
+export type AppEngine = SarauEngine & InstrumentEngineApi & RecordingEngineApi;
 
 export type EngineListener = (snapshot: EngineSnapshot) => void;
 

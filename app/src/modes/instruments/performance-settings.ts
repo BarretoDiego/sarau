@@ -65,3 +65,51 @@ export function grooveMatches(placements: readonly (DrumPlacement | null)[], pre
     (placement, index) => placement?.complexity === preset[index]?.complexity && placement?.intensity === preset[index]?.intensity,
   );
 }
+
+/** Padrões automáticos das Cordas (tocam a cada compasso no acorde escolhido). */
+export type AutoplayPattern = 'off' | 'pop' | 'ballad' | 'picking';
+export const AUTOPLAY_PATTERNS = [
+  { id: 'off', label: 'Desligado' }, { id: 'pop', label: 'Batida pop' },
+  { id: 'ballad', label: 'Balada' }, { id: 'picking', label: 'Dedilhado' },
+] as const satisfies readonly { id: AutoplayPattern; label: string }[];
+
+type Stroke = { beat: number; kind: 'down' | 'up'; accent: number } | { beat: number; kind: 'pick'; lane: number; accent: number };
+const STROKES: Record<Exclude<AutoplayPattern, 'off'>, readonly Stroke[]> = {
+  // D . D U . U D U (colcheias)
+  pop: [
+    { beat: 0, kind: 'down', accent: 1 }, { beat: 1, kind: 'down', accent: 0.8 }, { beat: 1.5, kind: 'up', accent: 0.62 },
+    { beat: 2.5, kind: 'up', accent: 0.66 }, { beat: 3, kind: 'down', accent: 0.86 }, { beat: 3.5, kind: 'up', accent: 0.6 },
+  ],
+  ballad: [
+    { beat: 0, kind: 'down', accent: 1 }, { beat: 2, kind: 'down', accent: 0.85 }, { beat: 2.5, kind: 'up', accent: 0.58 }, { beat: 3.5, kind: 'up', accent: 0.6 },
+  ],
+  // Baixo, e as cordas de cima alternando, em colcheias (lane −1 = baixo, outros contam de cima).
+  picking: [0, 2, 3, 1, 2, 3, 1, 2].map((lane, step) => ({ beat: step / 2, kind: 'pick' as const, lane: step === 0 ? -1 : lane, accent: step === 0 ? 1 : 0.7 })),
+};
+
+/** Notas de um compasso 4/4 do padrão sobre as cordas do acorde (graves → agudos). */
+export function autoplayBar(notes: readonly number[], pattern: Exclude<AutoplayPattern, 'off'>, bpm: number, dynamics: Dynamics, spread: StrumSpread) {
+  const beatMs = 60_000 / (Number.isFinite(bpm) && bpm > 0 ? bpm : 120);
+  const out: { note: number; velocity: number; offsetMs: number; durationMs: number; lane: number }[] = [];
+  if (!notes.length) return out;
+  for (const stroke of STROKES[pattern]) {
+    const at = stroke.beat * beatMs;
+    if (stroke.kind === 'pick') {
+      const lane = stroke.lane < 0 ? 0 : Math.max(1, notes.length - 1 - stroke.lane);
+      out.push({ note: notes[lane], lane, velocity: dynamicVelocity(dynamics, 0.78 * stroke.accent), offsetMs: at, durationMs: beatMs * 1.4 });
+      continue;
+    }
+    const order = notes.map((_, index) => stroke.kind === 'down' ? index : notes.length - 1 - index);
+    // Puxadas para cima tocam só as cordas agudas, como na mão de verdade.
+    const lanes = stroke.kind === 'up' ? order.slice(0, Math.max(3, Math.ceil(notes.length / 2))) : order;
+    lanes.forEach((lane, index) => out.push({
+      note: notes[lane], lane, velocity: dynamicVelocity(dynamics, (index === 0 ? 0.84 : 0.7) * stroke.accent),
+      offsetMs: at + index * STRUM_SPREAD[spread] * 0.6, durationMs: beatMs * 0.95,
+    }));
+  }
+  return out.sort((a, b) => a.offsetMs - b.offsetMs);
+}
+
+export function barMs(bpm: number) {
+  return 4 * 60_000 / (Number.isFinite(bpm) && bpm > 0 ? bpm : 120);
+}

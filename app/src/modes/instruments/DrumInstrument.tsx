@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
 import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
 import { Image } from 'expo-image';
@@ -36,7 +36,7 @@ const MANUAL_DYNAMICS = [
 const MIN_TOUCH_SIZE = 44;
 const GRID_ROW_HEIGHT = 45;
 
-export function DrumInstrument({ audio, bpm, active, sampleNames, onChooseSample, onResetSample, sampleBusy }: {
+export function DrumInstrument({ audio, bpm, active, sampleNames, onChooseSample, onResetSample, sampleBusy, soundButton, tone }: {
   audio: InstrumentPlayback;
   bpm: number;
   active: boolean;
@@ -44,6 +44,10 @@ export function DrumInstrument({ audio, bpm, active, sampleNames, onChooseSample
   onChooseSample?: (piece: number) => void;
   onResetSample?: (piece: number) => void;
   sampleBusy?: boolean;
+  /** Botão "Som" (kit). */
+  soundButton?: ReactNode;
+  /** Ajustes de timbre da peça selecionada, na folha de execução. */
+  tone?: (piece: number) => ReactNode;
 }) {
   const theme = usePalette();
   const { settings } = useSettings();
@@ -55,7 +59,7 @@ export function DrumInstrument({ audio, bpm, active, sampleNames, onChooseSample
   const [showPerformance, setShowPerformance] = useState(false);
   const [hit, setHit] = useState<number | null>(null);
   const hitTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const pattern = useMemo(() => drumPattern(placements, audio.drumSampleSlots), [placements, audio.drumSampleSlots]);
+  const pattern = useMemo(() => drumPattern(placements), [placements]);
   const transport = useDrumTransport(pattern, bpm, active, audio);
   const piece = DRUM_PIECES[selected];
   const sampleName = sampleNames?.[selected];
@@ -129,7 +133,8 @@ export function DrumInstrument({ audio, bpm, active, sampleNames, onChooseSample
           ))}
         </View>
       </View>
-      <ControlButton label="Configurar ritmo e execução da bateria" icon="studio"
+      {soundButton}
+      <ControlButton label="Configurar ritmo, execução e timbre da bateria" icon="studio"
         onPress={() => setShowPerformance(true)} />
       <ControlButton label={transport.playing ? 'Parar ritmo' : 'Tocar ritmo'} text={transport.playing ? 'Parar' : 'Tocar'}
         icon={transport.playing ? 'stop' : 'play'} primary={!transport.playing} active={transport.playing}
@@ -226,6 +231,7 @@ export function DrumInstrument({ audio, bpm, active, sampleNames, onChooseSample
             if (groove) setPlacements(groove.placements);
           }} />
         <PerformanceOptions title="Intensidade do toque" options={MANUAL_DYNAMICS} value={dynamics} onChange={setDynamics} />
+        {tone?.(selected)}
         {onResetSample && sampleName ? <ControlButton label={`Restaurar som original de ${piece.name}`}
           text="Restaurar som original" icon="refresh" disabled={sampleBusy}
           onPress={() => { setShowPerformance(false); onResetSample(selected); }} /> : null}

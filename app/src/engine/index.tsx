@@ -3,12 +3,13 @@ import { useSharedValue, type SharedValue } from 'react-native-reanimated';
 import { DEMO_MODE } from '../config/env';
 import { DemoEngine } from './demo-engine';
 import { createNativeEngine, loadNativeModule } from './native-engine';
-import type { DeckIndex, EngineSnapshot, SarauEngine } from './types';
+import type { AppEngine, DeckIndex, EngineSnapshot, PreviewState, RecordingState } from './types';
 
 export type * from './types';
+export { previewKey, recordingFileName } from './types';
 
 /** Escolhe o motor: nativo quando o módulo existe e não estamos em DEMO_MODE; senão a simulação. */
-export function createEngine(): SarauEngine {
+export function createEngine(): AppEngine {
   if (!DEMO_MODE) {
     const native = loadNativeModule();
     if (native) return createNativeEngine(native);
@@ -16,15 +17,15 @@ export function createEngine(): SarauEngine {
   return new DemoEngine();
 }
 
-const EngineContext = createContext<SarauEngine | null>(null);
+const EngineContext = createContext<AppEngine | null>(null);
 
-export function EngineProvider({ children, engine: injected }: { children: ReactNode; engine?: SarauEngine }) {
+export function EngineProvider({ children, engine: injected }: { children: ReactNode; engine?: AppEngine }) {
   const engine = useMemo(() => injected ?? createEngine(), [injected]);
   useEffect(() => () => engine.dispose(), [engine]);
   return <EngineContext.Provider value={engine}>{children}</EngineContext.Provider>;
 }
 
-export function useEngine(): SarauEngine {
+export function useEngine(): AppEngine {
   const engine = useContext(EngineContext);
   if (!engine) throw new Error('useEngine fora do EngineProvider');
   return engine;
@@ -51,6 +52,28 @@ export function useEngineState<T>(select: (snapshot: EngineSnapshot) => T, hz = 
     });
   }, [engine, hz, equal]);
   return value;
+}
+
+/** Estado da prévia da biblioteca; re-renderiza só quando ela muda. */
+export function usePreview(): PreviewState {
+  const engine = useEngine();
+  const [state, setState] = useState<PreviewState>(() => engine.getPreview());
+  useEffect(() => {
+    setState(engine.getPreview());
+    return engine.subscribePreview(setState);
+  }, [engine]);
+  return state;
+}
+
+/** Gravação do master em curso; re-renderiza só quando ela começa ou termina. */
+export function useRecording(): RecordingState {
+  const engine = useEngine();
+  const [state, setState] = useState<RecordingState>(() => engine.getRecording());
+  useEffect(() => {
+    setState(engine.getRecording());
+    return engine.subscribeRecording(setState);
+  }, [engine]);
+  return state;
 }
 
 export type DeckMotion = {

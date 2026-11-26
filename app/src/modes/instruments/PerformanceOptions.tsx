@@ -18,8 +18,8 @@ export function PerformanceSheet({ title, onClose, children }: {
 export function PerformanceOptions<T extends string>({ title, options, value, onChange }: {
   title: string;
   options: readonly { id: T; label: string; accessibilityLabel?: string }[];
-  value?: T;
-  onChange(id: T): void;
+  value?: NoInfer<T>;
+  onChange(id: NoInfer<T>): void;
 }) {
   const theme = usePalette();
   return <View style={[styles.group, { borderColor: theme.border, backgroundColor: theme.elevated }]}>

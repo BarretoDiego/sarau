@@ -12,7 +12,7 @@ export const SCALE_INTERVALS = {
 
 export type Scale = keyof typeof SCALE_INTERVALS;
 export type KeyMode = 'major' | 'minor';
-export type ChordQuality = 'major' | 'minor' | 'diminished' | 'dominant7';
+export type ChordQuality = 'major' | 'minor' | 'diminished' | 'dominant7' | 'major7' | 'minor7' | 'sus2' | 'sus4';
 export type Chord = { root: number; quality: ChordQuality };
 export type StringVoice = 'nylon' | 'steel' | 'electric' | 'bass' | 'strings';
 
@@ -21,9 +21,19 @@ const CHORD_INTERVALS: Record<ChordQuality, readonly number[]> = {
   minor: [0, 3, 7],
   diminished: [0, 3, 6],
   dominant7: [0, 4, 7, 10],
+  major7: [0, 4, 7, 11],
+  minor7: [0, 3, 7, 10],
+  sus2: [0, 2, 7],
+  sus4: [0, 5, 7],
 };
-const CHORD_SUFFIX: Record<ChordQuality, string> = { major: '', minor: 'm', diminished: '°', dominant7: '7' };
-const CHORD_DESCRIPTION: Record<ChordQuality, string> = { major: 'maior', minor: 'menor', diminished: 'diminuto', dominant7: 'com sétima dominante' };
+const CHORD_SUFFIX: Record<ChordQuality, string> = {
+  major: '', minor: 'm', diminished: '°', dominant7: '7', major7: '7M', minor7: 'm7', sus2: 'sus2', sus4: 'sus4',
+};
+const CHORD_DESCRIPTION: Record<ChordQuality, string> = {
+  major: 'maior', minor: 'menor', diminished: 'diminuto', dominant7: 'com sétima dominante',
+  major7: 'com sétima maior', minor7: 'menor com sétima', sus2: 'com segunda suspensa', sus4: 'com quarta suspensa',
+};
+const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII'] as const;
 const GUITAR_TUNING = [40, 45, 50, 55, 59, 64];
 const BASS_TUNING = [40, 45, 50, 55]; // The kit's range starts at C2, so bass uses octave-up tuning.
 const BOWED_TUNING = [55, 62, 69, 76];
@@ -67,6 +77,19 @@ export function keyboardChord(note: number, root: number, scale: Scale) {
   }).sort((a, b) => a - b);
 }
 
+/** Número romano do grau no campo harmônico (minúsculo = menor, ° = diminuto). Grau 7 = acorde livre. */
+export function degreeLabel(degree: number, chord: Chord) {
+  if (degree < 0 || degree >= ROMAN.length) return '★';
+  const numeral = ROMAN[degree];
+  return chord.quality === 'minor' || chord.quality === 'minor7' ? numeral.toLowerCase()
+    : chord.quality === 'diminished' ? `${numeral.toLowerCase()}°` : numeral;
+}
+
+/** Banco de 8 acordes: os 7 graus do tom e um livre, com substituições do usuário por posição. */
+export function chordSet(root: number, keyMode: KeyMode, custom: Readonly<Partial<Record<number, Chord>>> = {}): Chord[] {
+  return chordBank(root, keyMode).map((chord, index) => custom[index] ?? chord);
+}
+
 export function chordBank(root: number, keyMode: KeyMode, custom?: Chord): Chord[] {
   const qualities: readonly ChordQuality[] = keyMode === 'major'
     ? ['major', 'minor', 'minor', 'major', 'major', 'minor', 'diminished']
@@ -103,6 +126,23 @@ export function stringVoicing(voice: StringVoice, chord: Chord) {
     }
     return previous;
   });
+}
+
+export type ArpeggioPattern = 'up' | 'down' | 'upDown';
+
+/** Ordem das notas do arpejador (um ciclo), estendendo por `octaves` oitavas dentro do kit. */
+export function arpeggioSteps(notes: readonly number[], pattern: ArpeggioPattern, octaves = 1): number[] {
+  const sorted = [...notes].sort((a, b) => a - b);
+  if (sorted.length === 0) return [];
+  const span: number[] = [];
+  for (let octave = 0; octave < Math.max(1, octaves); octave++) {
+    for (const note of sorted) if (note + octave * 12 <= MAX_NOTE) span.push(note + octave * 12);
+  }
+  switch (pattern) {
+    case 'up': return span;
+    case 'down': return [...span].reverse();
+    case 'upDown': return span.length > 2 ? [...span, ...span.slice(1, -1).reverse()] : span;
+  }
 }
 
 export function rhythmInterval(bpm: number, division = 4) {

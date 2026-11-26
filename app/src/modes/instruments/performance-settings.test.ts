@@ -34,3 +34,20 @@ test('drum groove presets produce distinct patterns and remain editable by piece
   });
   assert.equal(new Set(patterns).size, DRUM_GROOVES.length);
 });
+
+test('autoplay patterns fill one 4/4 bar on the chord strings', async () => {
+  const { autoplayBar, barMs } = await import('./performance-settings.ts');
+  const notes = [40, 45, 50, 55, 59, 64];
+  const pop = autoplayBar(notes, 'pop', 120, 'responsive', 'natural');
+  assert.ok(pop.every(hit => notes.includes(hit.note)));
+  assert.ok(pop.at(-1)!.offsetMs < barMs(120), 'stays inside the bar');
+  assert.equal(pop[0].note, 40, 'bar starts with a down strum from the bass');
+  const firstUp = pop.find(hit => hit.offsetMs >= 750 && hit.offsetMs < 800);
+  assert.equal(firstUp?.note, 64, 'up strums start on the treble string');
+  const picking = autoplayBar(notes, 'picking', 120, 'responsive', 'natural');
+  assert.equal(picking.length, 8);
+  assert.equal(picking[0].note, 40);
+  assert.deepEqual(picking.map(hit => hit.offsetMs), [0, 250, 500, 750, 1000, 1250, 1500, 1750]);
+  const bass = autoplayBar([40, 47, 52, 55], 'ballad', 90, 'soft', 'tight');
+  assert.ok(bass.every(hit => hit.velocity <= 0.84 * 0.64 + 1e-9));
+});

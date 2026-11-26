@@ -2,8 +2,10 @@ import { generateDemoPeaks, peakAt } from './demo-peaks.ts';
 import { beatsToSecs, clamp, crossfaderGains, faderGain, syncRatio } from './mixer-math.ts';
 import type {
   BandPeaks, CrossfaderCurve, CueRouting, DeckIndex, DeckSnapshot, EngineListener, EngineSnapshot, HotCueIndex,
-  LoopState, NoteRepeatDivision, PadBank, PadIndex, SampleRegion, SarauEngine, TrackSource,
+  AppEngine, InstrumentVoiceId, InstrumentZone, LoopState, NoteRepeatDivision, PadBank, PadIndex, PreviewOptions,
+  PreviewState, RecordingResult, RecordingState, SampleRegion, TrackSource, VoiceTweak,
 } from './types.ts';
+import { previewKey, recordingFileName } from './types.ts';
 
 /**
  * Simulação do motor em TypeScript puro. Não toca áudio: avança posições com um relógio,
@@ -55,9 +57,13 @@ export type DemoEngineOptions = {
   /** Intervalo do relógio interno em ms (0 desliga o timer; os testes chamam `tick`). */
   intervalMs?: number;
   now?: () => number;
+  /** Atraso simulado da decodificação de um instrumento (ms; 0 = no próximo microtask). */
+  instrumentLoadMs?: number;
 };
 
-export class DemoEngine implements SarauEngine {
+type DemoPreview = { key: string; startedAt: number; endsAt: number };
+
+export class DemoEngine implements AppEngine {
   readonly kind = 'demo' as const;
   private decks: DeckState[] = [emptyDeck(), emptyDeck(), emptyDeck(), emptyDeck()];
   private crossfader = 0;
@@ -76,10 +82,19 @@ export class DemoEngine implements SarauEngine {
   private snapshot: EngineSnapshot;
   private readonly intervalMs: number;
   private readonly now: () => number;
+  private readonly instrumentLoadMs: number;
+  private instrumentVoices = new Map<InstrumentVoiceId, InstrumentZone[]>();
+  private voiceTweaks = new Map<InstrumentVoiceId, VoiceTweak>();
+  private preview: DemoPreview | null = null;
+  private previewState: PreviewState = null;
+  private previewListeners = new Set<(state: PreviewState) => void>();
+  private recording: (NonNullable<RecordingState> & { clockStart: number }) | null = null;
+  private recordingListeners = new Set<(state: RecordingState) => void>();
 
   constructor(options: DemoEngineOptions = {}) {
     this.intervalMs = options.intervalMs ?? 16;
     this.now = options.now ?? (() => Date.now());
+    this.instrumentLoadMs = options.instrumentLoadMs ?? 220;
     this.snapshot = this.buildSnapshot();
   }
 
@@ -219,6 +234,99 @@ export class DemoEngine implements SarauEngine {
   /** Quantos disparos o note repeat gerou (só para testes/diagnóstico). */
   repeatCount = 0;
 
+  // ---------- instrumentos do Acervo ----------
+  loadInstrumentZones(voice: InstrumentVoiceId, zones: readonly InstrumentZone[]): Promise<{ zones: number }> {
+    const playable = zones.filter(zone => zone.path && zone.lokey <= zone.hikey);
+    if (!playable.length) return Promise.reject(new Error('O instrumento não tem zonas tocáveis.'));
+    return new Promise(resolve => {
+      const finish = () => {
+        this.instrumentVoices.set(voice, playable.map(zone => ({ ...zone })));
+        resolve({ zones: playable.length });
+      };
+      if (this.instrumentLoadMs > 0) setTimeout(finish, this.instrumentLoadMs);
+      else queueMicrotask(finish);
+    });
+  }
+
+  resetInstrumentVoice(voice: InstrumentVoiceId): void {
+    this.instrumentVoices.delete(voice);
+    this.voiceTweaks.delete(voice);
+  }
+
+  setInstrumentVoiceParams(voice: InstrumentVoiceId, tweak: VoiceTweak): void { this.voiceTweaks.set(voice, tweak); }
+
+  /** Último ajuste por voz (testes). */
+  getVoiceTweak(voice: InstrumentVoiceId): VoiceTweak | null { return this.voiceTweaks.get(voice) ?? null; }
+
+  /** Zonas instaladas por voz (vazio = sintetizado). Só para testes e diagnóstico. */
+  getInstrumentVoice(voice: InstrumentVoiceId): readonly InstrumentZone[] | null {
+    return this.instrumentVoices.get(voice) ?? null;
+  }
+
+  // ---------- prévia da biblioteca ----------
+  previewPlay(source: TrackSource, options: PreviewOptions = {}): void {
+    const start = Math.max(0, options.startSecs ?? 0);
+    const max = options.maxSecs && options.maxSecs > 0 ? options.maxSecs : 12;
+    const duration = source.meta.durationSecs && source.meta.durationSecs > 0 ? source.meta.durationSecs : max + start;
+    const length = Math.max(0.05, Math.min(max, duration - start));
+    this.preview = { key: previewKey(source), startedAt: this.clockSecs, endsAt: this.clockSecs + length };
+    this.setPreview({ key: this.preview.key, loading: false });
+    this.ensureTimer();
+    this.emit();
+  }
+
+  previewStop(): void {
+    if (!this.preview) return;
+    this.preview = null;
+    this.setPreview(null);
+    this.emit();
+  }
+
+  subscribePreview(listener: (state: PreviewState) => void): () => void {
+    this.previewListeners.add(listener);
+    return () => { this.previewListeners.delete(listener); };
+  }
+
+  getPreview(): PreviewState { return this.previewState; }
+
+  // ---------- gravação do master (simulada: não grava nada) ----------
+  startRecording(label = 'master'): Promise<{ path: string }> {
+    if (this.recording) return Promise.reject(new Error('Já existe uma gravação em curso.'));
+    const path = `demo://recordings/${recordingFileName(label, new Date(this.now()))}`;
+    this.recording = { startedAt: this.now(), path, clockStart: this.clockSecs };
+    this.notifyRecording();
+    return Promise.resolve({ path });
+  }
+
+  stopRecording(): Promise<RecordingResult> {
+    const current = this.recording;
+    if (!current) return Promise.reject(new Error('Nenhuma gravação em curso.'));
+    this.recording = null;
+    this.notifyRecording();
+    const durationSecs = Math.max(this.clockSecs - current.clockStart, (this.now() - current.startedAt) / 1000);
+    return Promise.resolve({ path: current.path, durationSecs, bytes: Math.round(durationSecs * 48_000 * 2 * 3) + 44 });
+  }
+
+  getRecording(): RecordingState {
+    return this.recording ? { startedAt: this.recording.startedAt, path: this.recording.path } : null;
+  }
+
+  subscribeRecording(listener: (state: RecordingState) => void): () => void {
+    this.recordingListeners.add(listener);
+    return () => { this.recordingListeners.delete(listener); };
+  }
+
+  private notifyRecording() {
+    const state = this.getRecording();
+    for (const listener of this.recordingListeners) listener(state);
+    this.emit();
+  }
+
+  private setPreview(state: PreviewState) {
+    this.previewState = state;
+    for (const listener of this.previewListeners) listener(state);
+  }
+
   // ---------- subscription ----------
   subscribe(listener: EngineListener): () => void {
     this.listeners.add(listener);
@@ -235,6 +343,8 @@ export class DemoEngine implements SarauEngine {
   dispose(): void {
     this.stopTimer();
     this.listeners.clear();
+    this.previewListeners.clear();
+    this.recordingListeners.clear();
   }
 
   /** Avança a simulação `dtSecs` segundos (o timer chama isto; os testes chamam direto). */
@@ -251,6 +361,10 @@ export class DemoEngine implements SarauEngine {
       }
       if (d.positionSecs >= d.durationSecs) { d.positionSecs = d.durationSecs; d.playing = false; }
     }
+    if (this.preview && this.clockSecs >= this.preview.endsAt) {
+      this.preview = null;
+      this.setPreview(null);
+    }
     for (const voice of this.pads.values()) {
       voice.level *= Math.pow(0.02, dt); // ~1 s de decaimento
       const repeat = voice.repeat;
@@ -261,6 +375,7 @@ export class DemoEngine implements SarauEngine {
       }
     }
     this.emit();
+    if (this.listeners.size === 0 && !this.preview) this.stopTimer();
   }
 
   // ---------- internals ----------
@@ -322,6 +437,10 @@ export class DemoEngine implements SarauEngine {
       };
     });
     for (const voice of this.pads.values()) master = Math.max(master, voice.level * 0.9);
-    return { decks, masterVu: clamp(master * this.masterVolume, 0, 1), cueVu: clamp(cue * this.cueVolume, 0, 1), crossfader: this.crossfader, xruns: 0 };
+    if (this.preview) master = Math.max(master, 0.45 + 0.2 * Math.abs(Math.sin((this.clockSecs - this.preview.startedAt) * 7)));
+    return {
+      decks, masterVu: clamp(master * this.masterVolume, 0, 1), cueVu: clamp(cue * this.cueVolume, 0, 1), crossfader: this.crossfader, xruns: 0,
+      previewing: this.previewState, recording: this.recording ? { startedAt: this.recording.startedAt, path: this.recording.path } : null,
+    };
   }
 }

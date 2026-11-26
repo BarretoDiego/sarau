@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AppState, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions, type GestureResponderEvent } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ControlButton, Segmented } from '../../ui/controls';
@@ -9,10 +9,11 @@ import { KEYBED_RANGES, keybedGeometry, keybedRange, type NarrowKeybedRange } fr
 import { PerformanceOptions, PerformanceSheet } from './PerformanceOptions';
 import { StringDeckBackdrop, StringLaneArtwork } from './StringDeckArtwork';
 import type { InstrumentPlayback } from './instrument-playback';
-import { chordBank, chordLabel, keyboardChord, noteName, notesInOctave, stringVoicing, TONES,
-  type Chord, type ChordQuality, type KeyMode, type Scale, type StringVoice } from './melodic-theory';
+import { arpeggioSteps, chordBank, chordLabel, chordSet, degreeLabel, keyboardChord, noteName, notesInOctave, stringVoicing, TONES,
+  type ArpeggioPattern, type Chord, type KeyMode, type Scale, type StringVoice } from './melodic-theory';
 import {
-  beatSubdivision, dynamicVelocity, stringPhrasePlan, type BeatDivision, type Dynamics, type StrumDirection, type StrumSpread,
+  AUTOPLAY_PATTERNS, autoplayBar, barMs, beatSubdivision, dynamicVelocity, stringPhrasePlan,
+  type AutoplayPattern, type BeatDivision, type Dynamics, type StrumDirection, type StrumSpread,
 } from './performance-settings';
 
 const SCALES = [
@@ -26,12 +27,13 @@ const KEY_ACTIONS = [
 const QUALITIES = [
   { id: 'major', label: 'Maior' }, { id: 'minor', label: 'Menor' },
   { id: 'diminished', label: 'Diminuto' }, { id: 'dominant7', label: 'Sétima dominante' },
+  { id: 'major7', label: 'Sétima maior' }, { id: 'minor7', label: 'Menor com sétima' },
+  { id: 'sus2', label: 'Sus2' }, { id: 'sus4', label: 'Sus4' },
 ] as const;
-const VOICES: readonly { id: StringVoice; label: string }[] = [
-  { id: 'nylon', label: 'Violão nylon' }, { id: 'steel', label: 'Violão aço' },
-  { id: 'electric', label: 'Guitarra elétrica' }, { id: 'bass', label: 'Baixo' },
-  { id: 'strings', label: 'Cordas de arco' },
-];
+const ARPEGGIO_PATTERNS = [
+  { id: 'up', label: 'Subindo' }, { id: 'down', label: 'Descendo' }, { id: 'upDown', label: 'Sobe e desce' },
+] as const;
+const ARPEGGIO_OCTAVES = [{ id: '1', label: '1 oitava' }, { id: '2', label: '2 oitavas' }] as const;
 const DYNAMICS_OPTIONS = [
   { id: 'responsive', label: 'Natural' }, { id: 'soft', label: 'Suave' }, { id: 'strong', label: 'Forte' },
 ] as const;
@@ -46,7 +48,7 @@ const STRUM_SPREADS = [
 ] as const;
 
 type KeyAction = typeof KEY_ACTIONS[number]['id'];
-type Panel = 'tone' | 'scale' | 'voice' | 'custom' | 'performance' | null;
+type Panel = 'tone' | 'scale' | 'custom' | 'performance' | null;
 type Hit = {
   id: number; notes: readonly number[]; name: string; label: string;
   left: number; width: number; height: number;
@@ -56,8 +58,14 @@ type Owner = { hit: number; sounding: number[] };
 type StringPhrase = { startedAt: number; strikes: readonly { lane: number; at: number }[] };
 const STRIKE_LIGHT_MS = 105;
 
-export function MelodicInstrument({ kind, audio, bpm, active }: {
+export function MelodicInstrument({ kind, audio, bpm, active, voice: stringVoice = 'nylon', soundButton, tone }: {
   kind: 'keys' | 'strings'; audio: InstrumentPlayback; bpm: number; active: boolean;
+  /** Voz das Cordas (vem do som escolhido). */
+  voice?: StringVoice;
+  /** Botão "Som" (seletor de timbres). */
+  soundButton?: ReactNode;
+  /** Ajustes de timbre mostrados na folha de execução. */
+  tone?: ReactNode;
 }) {
   const theme = usePalette();
   const { width, height, fontScale } = useWindowDimensions();
@@ -77,13 +85,18 @@ export function MelodicInstrument({ kind, audio, bpm, active }: {
   const [keyToolbarHeight, setKeyToolbarHeight] = useState(44);
   const [preferredKeyRange, setPreferredKeyRange] = useState<NarrowKeybedRange>('lower');
   const [keyMode, setKeyMode] = useState<KeyMode>('major');
-  const [voice, setVoice] = useState<StringVoice>('nylon');
+  const voice = stringVoice;
+  const [arpeggioPattern, setArpeggioPattern] = useState<ArpeggioPattern>('up');
+  const [arpeggioOctaves, setArpeggioOctaves] = useState<'1' | '2'>('1');
+  const [autoplay, setAutoplay] = useState<AutoplayPattern>('off');
+  const [autoplaying, setAutoplaying] = useState(false);
   const [stringToolbarHeight, setStringToolbarHeight] = useState(44);
   const [chordIndex, setChordIndex] = useState(0);
   const [stringPhrase, setStringPhrase] = useState<StringPhrase>();
-  const [custom, setCustom] = useState<Chord>();
+  const [customs, setCustoms] = useState<Partial<Record<number, Chord>>>({});
   const [draftChord, setDraftChord] = useState<Chord>({ root: 0, quality: 'major' });
-  const chords = useMemo(() => chordBank(root, keyMode, custom), [root, keyMode, custom]);
+  const chords = useMemo(() => chordSet(root, keyMode, customs), [root, keyMode, customs]);
+  const diatonic = useMemo(() => chordBank(root, keyMode), [root, keyMode]);
   const chord = chords[chordIndex];
   const strings = useMemo(() => stringVoicing(voice, chord), [voice, chord]);
   const compact = landscape && height < 500;
@@ -97,7 +110,6 @@ export function MelodicInstrument({ kind, audio, bpm, active }: {
   const octaveNotes = useMemo(() => notesInOctave(octave, 0, 'chromatic'), [octave]);
   const scaleNotes = useMemo(() => new Set(notesInOctave(octave, root, scale)), [octave, root, scale]);
   const scaleLabel = SCALES.find(option => option.id === scale)?.label;
-  const voiceLabel = VOICES.find(option => option.id === voice)?.label;
 
   useLayoutEffect(() => {
     if (!active) {
@@ -136,17 +148,49 @@ export function MelodicInstrument({ kind, audio, bpm, active }: {
   };
 
   const openCustom = () => {
-    setDraftChord(custom ?? { root, quality: 'major' });
+    setDraftChord(chord);
     setPanel('custom');
+  };
+
+  // Padrão automático: um compasso por vez no acorde atual, até parar ou trocar de modo.
+  const autoplayChord = useRef(chord);
+  autoplayChord.current = chord;
+  const autoplaySettings = useRef({ voice, bpm, dynamics, spread });
+  autoplaySettings.current = { voice, bpm, dynamics, spread };
+  useEffect(() => {
+    if (!autoplaying || autoplay === 'off' || !active || !audio.enabled) {
+      if (autoplaying && (!active || autoplay === 'off')) setAutoplaying(false);
+      return;
+    }
+    let cancelled = false;
+    const playBar = () => {
+      if (cancelled) return;
+      const settings = autoplaySettings.current;
+      const bar = autoplayBar(stringVoicing(settings.voice, autoplayChord.current), autoplay, settings.bpm, settings.dynamics, settings.spread);
+      const accepted = audio.playNotes(bar.map(({ note, velocity, offsetMs, durationMs }) => ({ voice: settings.voice, note, velocity, offsetMs, durationMs })));
+      if (!accepted) { setAutoplaying(false); return; }
+      setStringPhrase({ startedAt: performance.now(), strikes: bar.map(({ lane, offsetMs }) => ({ lane, at: offsetMs })) });
+    };
+    playBar();
+    const timer = setInterval(playBar, barMs(bpm));
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [active, audio, autoplay, autoplaying, bpm]);
+  const toggleAutoplay = () => {
+    if (autoplaying) { setAutoplaying(false); audio.stop(); }
+    else setAutoplaying(true);
   };
   const rootLabel = `Tom, ${TONES[root]}`;
   const performanceButton = <ControlButton label={kind === 'keys' ? 'Configurar execução das teclas' : 'Configurar execução das cordas'}
     icon="studio" onPress={() => setPanel('performance')} />;
   const stringActions = kind === 'strings' && (
     <View style={styles.toolbar}>
-      <ControlButton label="Rasguear acorde" text="Rasguear" primary disabled={!audio.enabled} onPress={() => playChord(chord, 'strum')} />
-      <ControlButton label="Dedilhar acorde" text="Dedilhar" disabled={!audio.enabled} onPress={() => playChord(chord, 'picking')} />
-      <ControlButton label="Personalizar último acorde" text="Editar acorde" onPress={openCustom} />
+      {autoplay === 'off' ? <>
+        <ControlButton label="Rasguear acorde" text="Rasguear" primary disabled={!audio.enabled} onPress={() => playChord(chord, 'strum')} />
+        <ControlButton label="Dedilhar acorde" text="Dedilhar" disabled={!audio.enabled} onPress={() => playChord(chord, 'picking')} />
+      </> : <ControlButton label={autoplaying ? 'Parar padrão automático' : `Tocar padrão automático, ${AUTOPLAY_PATTERNS.find(p => p.id === autoplay)?.label}`}
+        text={autoplaying ? 'Parar padrão' : 'Tocar padrão'} icon={autoplaying ? 'stop' : 'play'} primary={!autoplaying} active={autoplaying}
+        disabled={!audio.enabled} onPress={toggleAutoplay} />}
+      <ControlButton label={`Editar o acorde ${chordLabel(chord, true)}`} text="Editar acorde" onPress={openCustom} />
       {performanceButton}
     </View>
   );
@@ -166,6 +210,7 @@ export function MelodicInstrument({ kind, audio, bpm, active }: {
             <ControlButton label={sustain ? 'Desligar pedal de sustain' : 'Ligar pedal de sustain'}
               text="Sustain" active={sustain && keyAction !== 'arpeggio'} disabled={keyAction === 'arpeggio'}
               onPress={() => setSustain(value => !value)} />
+            {soundButton}
             {performanceButton}
             <View style={styles.grow}><Segmented label="Execução do teclado" options={KEY_ACTIONS} value={keyAction} onChange={setKeyAction} /></View>
           </View>
@@ -182,16 +227,17 @@ export function MelodicInstrument({ kind, audio, bpm, active }: {
             if (measured > 0) setKeybedWidth(measured);
           }}>
             <PlayableSurface
-              key={`keys-${octave}-${root}-${scale}-${keyAction}-${keyboardHeight}-${keyboardRange}`}
+              key={`keys-${octave}-${root}-${scale}-${keyAction}-${keyboardHeight}-${keyboardRange}-${arpeggioPattern}-${arpeggioOctaves}`}
               active={active} audio={audio} voice="piano" compact={compact} height={keyboardHeight} hitsForWidth={keyboardHits}
-              arpeggio={keyAction === 'arpeggio'} bpm={bpm} division={division} dynamics={dynamics}
+              arpeggio={keyAction === 'arpeggio'} arpeggioPattern={arpeggioPattern} arpeggioOctaves={Number(arpeggioOctaves)}
+              bpm={bpm} division={division} dynamics={dynamics}
               sustain={sustain && keyAction !== 'arpeggio'} />
           </View>
         </>
       ) : (
         <>
           <View style={styles.toolbar} onLayout={event => setStringToolbarHeight(event.nativeEvent.layout.height)}>
-            <ControlButton label={`Timbre, ${voiceLabel}`} text={voiceLabel} onPress={() => setPanel('voice')} />
+            {soundButton}
             <ControlButton label={rootLabel} text={TONES[root]} onPress={() => setPanel('tone')} />
             <View style={[styles.stringMode, { width: 164 + Math.max(0, fontScale - 1) * 55 }]}>
               <Segmented label="Modo do tom" options={KEY_MODES} value={keyMode} onChange={setKeyMode} />
@@ -202,14 +248,16 @@ export function MelodicInstrument({ kind, audio, bpm, active }: {
             {chords.map((item, index) => {
               const selected = index === chordIndex;
               const label = chordLabel(item, true);
-              const isCustom = index === 7 && custom;
+              const isCustom = Boolean(customs[index]);
+              const degree = index < 7 && !isCustom ? degreeLabel(index, item) : index === 7 && !isCustom ? 'V7' : '★';
               return (
                 <Pressable key={index} accessibilityRole="button" accessibilityLabel={`Acorde ${label}${isCustom ? ', personalizado' : ''}`}
                   accessibilityHint="Toca o acorde e atualiza as notas das cordas"
                   accessibilityState={{ selected }}
                   onPress={() => {
                     setChordIndex(index);
-                    playChord(item, 'strum');
+                    if (autoplay !== 'off') { if (!autoplaying) setAutoplaying(true); }
+                    else playChord(item, 'strum');
                   }}
                   style={({ pressed }) => [styles.chord, {
                     flexBasis: landscape ? '11%' : '21%',
@@ -217,8 +265,9 @@ export function MelodicInstrument({ kind, audio, bpm, active }: {
                     borderColor: selected ? theme.accent : theme.border,
                   }]}>
                   <Text numberOfLines={1} style={[styles.chordLabel, { color: selected ? theme.accentInk : theme.ink }]}>
-                    {chordLabel(item)}{isCustom ? ' *' : ''}
+                    {chordLabel(item)}
                   </Text>
+                  <Text numberOfLines={1} style={[styles.degree, { color: selected ? theme.accentInk : theme.muted }]}>{degree}</Text>
                 </Pressable>
               );
             })}
@@ -232,28 +281,23 @@ export function MelodicInstrument({ kind, audio, bpm, active }: {
       {active && panel === 'performance' ? <PerformanceSheet title={kind === 'keys' ? 'Execução das teclas' : 'Execução das cordas'}
         onClose={() => setPanel(null)}>
         <PerformanceOptions title="Dinâmica" options={DYNAMICS_OPTIONS} value={dynamics} onChange={setDynamics} />
+        {kind === 'strings' ? <PerformanceOptions title="Padrão automático" options={AUTOPLAY_PATTERNS} value={autoplay}
+          onChange={value => { setAutoplay(value); if (value === 'off' && autoplaying) { setAutoplaying(false); audio.stop(); } }} /> : <>
+          <PerformanceOptions title="Padrão do arpejo" options={ARPEGGIO_PATTERNS} value={arpeggioPattern} onChange={setArpeggioPattern} />
+          <PerformanceOptions title="Extensão do arpejo" options={ARPEGGIO_OCTAVES} value={arpeggioOctaves} onChange={setArpeggioOctaves} />
+        </>}
         <PerformanceOptions title={kind === 'keys' ? 'Divisão do arpejo' : 'Divisão do dedilhado'}
           options={DIVISION_OPTIONS} value={division} onChange={setDivision} />
         {kind === 'strings' ? <>
           <PerformanceOptions title="Direção do rasgueio" options={STRUM_DIRECTIONS} value={direction} onChange={setDirection} />
           <PerformanceOptions title="Velocidade do rasgueio" options={STRUM_SPREADS} value={spread} onChange={setSpread} />
         </> : null}
+        {tone}
       </PerformanceSheet> : null}
       {active && panel !== null && panel !== 'performance' ? <Sheet visible onClose={() => setPanel(null)}
-        title={panel === 'voice' ? 'Timbre' : panel === 'custom' ? 'Último acorde' : panel === 'scale' ? 'Escala' : 'Tom'}>
-        <ScrollView style={styles.optionsList} contentContainerStyle={[
-          styles.optionsContent, panel === 'voice' && landscape && styles.voiceOptionsWide,
-        ]}>
-          {panel === 'voice' ? VOICES.map(option => (
-            <ControlButton key={option.id} label={option.label} text={option.label} active={voice === option.id}
-              style={landscape && styles.voiceOptionWide}
-              onPress={() => {
-                if (voice !== option.id && audio.enabled) audio.stop();
-                setStringPhrase(undefined);
-                setVoice(option.id);
-                setPanel(null);
-              }} />
-          )) : panel === 'scale' ? SCALES.map(option => (
+        title={panel === 'custom' ? `Acorde ${chordIndex < 7 ? degreeLabel(chordIndex, diatonic[chordIndex]) : 'livre'}` : panel === 'scale' ? 'Escala' : 'Tom'}>
+        <ScrollView style={styles.optionsList} contentContainerStyle={styles.optionsContent}>
+          {panel === 'scale' ? SCALES.map(option => (
             <ControlButton key={option.id} label={option.label} text={option.label} active={scale === option.id}
               onPress={() => { setScale(option.id); setPanel(null); }} />
           )) : panel === 'custom' ? (
@@ -268,10 +312,13 @@ export function MelodicInstrument({ kind, audio, bpm, active }: {
                   }} />
               ))}</View>
               <View style={styles.toolbar}>
-                {custom ? <ControlButton label="Restaurar dominante" text="Restaurar dominante"
-                  onPress={() => { setCustom(undefined); setPanel(null); }} /> : null}
+                {customs[chordIndex] ? <ControlButton label={`Voltar ao acorde do tom, ${chordLabel(diatonic[chordIndex], true)}`}
+                  text={`Voltar a ${chordLabel(diatonic[chordIndex])}`}
+                  onPress={() => { setCustoms(current => { const next = { ...current }; delete next[chordIndex]; return next; }); setPanel(null); }} /> : null}
+                <ControlButton label="Ouvir o acorde editado" text="Ouvir" icon="play" disabled={!audio.enabled}
+                  onPress={() => playChord(draftChord, 'strum')} />
                 <ControlButton label="Salvar acorde" text="Salvar acorde" primary
-                  onPress={() => { setCustom(draftChord); setChordIndex(7); setPanel(null); }} />
+                  onPress={() => { setCustoms(current => ({ ...current, [chordIndex]: draftChord })); setPanel(null); }} />
               </View>
             </>
           ) : <ToneGrid value={root} onChange={value => { setRoot(value); setPanel(null); }} />}
@@ -293,11 +340,11 @@ function ToneGrid({ value, onChange }: { value: number; onChange: (root: number)
 }
 
 function PlayableSurface({ active, audio, voice, height, hitsForWidth, compact, bpm, division, dynamics, sustain = false,
-  arpeggio = false, resetKey, stringPhrase }: {
+  arpeggio = false, arpeggioPattern = 'up', arpeggioOctaves = 1, resetKey, stringPhrase }: {
   active: boolean;
   audio: InstrumentPlayback; voice: 'piano' | StringVoice; height: number; hitsForWidth: (width: number) => Hit[];
   compact: boolean; bpm: number; division: BeatDivision; dynamics: Dynamics; sustain?: boolean;
-  arpeggio?: boolean; resetKey?: string; stringPhrase?: StringPhrase;
+  arpeggio?: boolean; arpeggioPattern?: ArpeggioPattern; arpeggioOctaves?: number; resetKey?: string; stringPhrase?: StringPhrase;
 }) {
   const theme = usePalette();
   const [width, setWidth] = useState(0);
@@ -368,7 +415,7 @@ function PlayableSurface({ active, audio, voice, height, hitsForWidth, compact, 
 
   const shortPhrase = (hit: Hit, velocity: number) => {
     const interval = beatSubdivision(bpm, division);
-    const pitches = arpeggio && hit.notes.length > 1 ? [...hit.notes, hit.notes[1]] : hit.notes;
+    const pitches = arpeggio && hit.notes.length > 1 ? arpeggioSteps(hit.notes, arpeggioPattern, arpeggioOctaves) : hit.notes;
     return audio.playNotes(pitches.map((note, step) => ({
       voice, note, velocity, offsetMs: arpeggio ? step * interval : 0, durationMs: arpeggio ? interval * 0.78 : 220,
     })));
@@ -510,14 +557,13 @@ const styles = StyleSheet.create({
   chord: { flexGrow: 1, minWidth: 44, minHeight: 44, paddingHorizontal: 3, alignItems: 'center', justifyContent: 'center',
     borderRadius: 7, borderCurve: 'continuous', borderWidth: StyleSheet.hairlineWidth },
   chordLabel: { fontSize: 14, fontWeight: '800' },
+  degree: { fontSize: 10, fontWeight: '700', marginTop: -1 },
   instrumentFrame: { padding: 3, borderRadius: 16, borderCurve: 'continuous', borderWidth: StyleSheet.hairlineWidth,
     borderColor: '#6A5147', backgroundColor: '#191824' },
   playable: { overflow: 'hidden', borderRadius: 9, borderCurve: 'continuous' },
   hit: { position: 'absolute', top: 0 },
   optionsList: { flex: 1 },
   optionsContent: { padding: 12, gap: 8 },
-  voiceOptionsWide: { flexDirection: 'row', flexWrap: 'wrap' },
-  voiceOptionWide: { flexBasis: '48%', flexGrow: 1 },
   optionTitle: { fontSize: 14, fontWeight: '800', marginTop: 4 },
   tones: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
   tone: { flexGrow: 1, flexBasis: '14%' },
