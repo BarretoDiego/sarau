@@ -44,3 +44,24 @@ test('arp divisions track transport BPM and recover from invalid timings', () =>
   assert.equal(rhythmInterval(90, 2), 60_000 / 90 / 2);
   assert.equal(rhythmInterval(Number.NaN), 125);
 });
+
+test('chord keys are named after the chord they play (#15)', async () => {
+  const { chordFromNotes } = await import('./melodic-theory.ts');
+  const name = (notes: number[]) => {
+    const chord = chordFromNotes(notes);
+    return chord ? [chordLabel(chord), chordLabel(chord, true)] : null;
+  };
+  // Dó maior: Lá vira Lá menor; Si, Si diminuto.
+  assert.deepEqual(name(keyboardChord(69, 0, 'major')), ['Lám', 'Lá menor']);
+  assert.deepEqual(name(keyboardChord(65, 0, 'major')), ['Fá', 'Fá maior']);
+  assert.deepEqual(name(keyboardChord(71, 0, 'major')), ['Si°', 'Si diminuto']);
+  // Uma inversão (Dó-Mi-Lá) é reconhecida pelo acorde, não pelo baixo.
+  assert.deepEqual(name(keyboardChord(60, 0, 'pentatonic')), ['Lám', 'Lá menor']);
+  // Notas fora de qualquer tríade conhecida ficam sem nome de acorde.
+  assert.equal(chordFromNotes([60, 61, 62]), null);
+  assert.equal(chordFromNotes([60]), null);
+  // Toda tecla de uma escala diatônica tem nome.
+  for (const scale of ['major', 'minor', 'chromatic'] as const) {
+    for (const pitch of notesInOctave(4, 9, scale)) assert.ok(chordFromNotes(keyboardChord(pitch, 9, scale)), `${scale} ${pitch}`);
+  }
+});

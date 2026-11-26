@@ -46,7 +46,8 @@ test('selecting an Acervo piano downloads, loads zones into the piano voice and 
   assert.ok(downloads.length > 0);
   assert.equal(engine.getInstrumentVoice('piano')?.length, 25, 'only the zones played in 36–83 at velocity 100');
   const state = controller.getState();
-  assert.deepEqual(state.prefs.choices.keys, { source: 'acervo', voice: 'piano', itemId: 'demo-piano', name: 'Piano' });
+  // A escolha guarda o nome amigável (o do arquivo fica só nos Créditos).
+  assert.deepEqual(state.prefs.choices.keys, { source: 'acervo', voice: 'piano', itemId: 'demo-piano', name: 'Piano (Meta Open Sound)' });
   assert.equal(state.items['demo-piano'].state, 'ready');
   assert.equal(state.jobs.keys, null);
   await controller.flush();
@@ -268,4 +269,13 @@ test('arpeggiator patterns', () => {
   assert.deepEqual(arpeggioSteps([60, 64, 67], 'upDown'), [60, 64, 67, 64]);
   assert.deepEqual(arpeggioSteps([60, 64, 67], 'up', 2), [60, 64, 67, 72, 76, 79]);
   assert.deepEqual(arpeggioSteps([76, 79, 83], 'up', 2), [76, 79, 83], 'stays inside the kit range');
+});
+
+test('a choice saved with the raw file name is shown with the friendly name once the catalog is known', async () => {
+  const prefs = defaultPrefs();
+  prefs.choices.keys = { source: 'acervo', voice: 'piano', itemId: 'demo-piano', name: 'meta-piano' };
+  const { controller } = setup(JSON.stringify(prefs));
+  await controller.init();
+  await controller.refreshCatalog();
+  assert.equal(controller.getState().prefs.choices.keys.source === 'acervo' && controller.getState().prefs.choices.keys.name, 'Piano (Meta Open Sound)');
 });

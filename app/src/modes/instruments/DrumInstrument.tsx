@@ -134,7 +134,7 @@ export function DrumInstrument({ audio, bpm, active, sampleNames, onChooseSample
         </View>
       </View>
       {soundButton}
-      <ControlButton label="Configurar ritmo, execução e timbre da bateria" icon="studio"
+      <ControlButton label="Configurar ritmo, execução e timbre da bateria" icon="mixer"
         onPress={() => setShowPerformance(true)} />
       <ControlButton label={transport.playing ? 'Parar ritmo' : 'Tocar ritmo'} text={transport.playing ? 'Parar' : 'Tocar'}
         icon={transport.playing ? 'stop' : 'play'} primary={!transport.playing} active={transport.playing}
@@ -213,12 +213,16 @@ export function DrumInstrument({ audio, bpm, active, sampleNames, onChooseSample
               <Text accessibilityLiveRegion="polite" style={[styles.caption, { color: theme.muted }]}>
                 {placement ? `${COMPLEXITY_LABELS[placement.complexity]} · ${INTENSITY_LABELS[placement.intensity]}` : 'Fora do ritmo. Escolha um ponto na grade.'}
               </Text>
-              {sampleName ? <Text numberOfLines={2} style={[styles.sampleName, { color: theme.accent }]}>{sampleName}</Text> : null}
+              {sampleName ? <Text numberOfLines={2} style={[styles.sampleName, { color: theme.accent }]}>Som: {sampleName}</Text> : null}
             </View>
-            {onChooseSample ? <ControlButton label={`Trocar som de ${piece.name}`} icon="library" text={compact ? undefined : 'Som'}
-              onPress={() => onChooseSample(selected)} disabled={sampleBusy} /> : null}
-            <ControlButton label={`Retirar ${piece.name} do ritmo`} icon="trash" disabled={!placement}
-              onPress={() => changePlacement(selected, null)} />
+            <View style={styles.selectedActions}>
+              {onChooseSample ? <ControlButton label={`Trocar som de ${piece.name}`} icon="library" text={compact ? undefined : 'Trocar som'}
+                onPress={() => onChooseSample(selected)} disabled={sampleBusy} /> : null}
+              {onResetSample && sampleName ? <ControlButton label={`Restaurar o som do kit em ${piece.name}`} icon="refresh"
+                text={compact ? undefined : 'Som do kit'} disabled={sampleBusy} onPress={() => onResetSample(selected)} /> : null}
+              <ControlButton label={`Tirar ${piece.name} do ritmo`} text="Tirar do ritmo" disabled={!placement}
+                onPress={() => changePlacement(selected, null)} />
+            </View>
           </View>
           <DrumGrid placements={placements} selected={selected} active={active} intensityWidth={intensityWidth} onPlacement={changePlacement} />
         </View>
@@ -232,8 +236,8 @@ export function DrumInstrument({ audio, bpm, active, sampleNames, onChooseSample
           }} />
         <PerformanceOptions title="Intensidade do toque" options={MANUAL_DYNAMICS} value={dynamics} onChange={setDynamics} />
         {tone?.(selected)}
-        {onResetSample && sampleName ? <ControlButton label={`Restaurar som original de ${piece.name}`}
-          text="Restaurar som original" icon="refresh" disabled={sampleBusy}
+        {onResetSample && sampleName ? <ControlButton label={`Restaurar o som do kit em ${piece.name}`}
+          text="Restaurar som do kit" icon="refresh" disabled={sampleBusy}
           onPress={() => { setShowPerformance(false); onResetSample(selected); }} /> : null}
       </PerformanceSheet> : null}
     </View>
@@ -372,8 +376,9 @@ const styles = StyleSheet.create({
   padLabel: { textAlign: 'center', fontSize: 12, fontWeight: '700', color: '#EAE9E2' },
   compactPadLabel: { includeFontPadding: false, lineHeight: 15 },
   padLabelSelected: { color: '#F0DFFF' },
-  selectedRow: { flexDirection: 'row', alignItems: 'center', gap: 7, minHeight: 44 },
-  selectedText: { flex: 1, minWidth: 0, gap: 2, paddingHorizontal: 2 },
+  selectedRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 7, minHeight: 44 },
+  selectedText: { flexGrow: 1, flexShrink: 1, flexBasis: 130, minWidth: 0, gap: 2, paddingHorizontal: 2 },
+  selectedActions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 6, flexGrow: 1 },
   sampleName: { fontSize: 12, fontWeight: '700' },
   matrix: { flexDirection: 'row', gap: 5 },
   matrixBody: { flex: 1, minWidth: 0 },

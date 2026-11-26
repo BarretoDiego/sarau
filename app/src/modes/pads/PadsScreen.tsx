@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { ActivityIndicator, AppState, Pressable, ScrollView, StyleSheet, Text, View, useColorScheme } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useSettings } from '../../config/settings';
+import { useSettings, useSharedTempo } from '../../config/settings';
+import { TEMPO_MAX, TEMPO_MIN, formatTempo, formatTempoValue } from '../../config/tempo';
 import { useEngine } from '../../engine';
 import { loadNativeModule, outputChangeStoppedPlayback } from '../../engine/native-engine';
 import type { NoteRepeatDivision, PadBank } from '../../engine/types';
@@ -27,7 +28,6 @@ import { usePadSequence } from './use-pad-sequence';
 type Panel = 'steps' | 'library' | 'repeat' | 'tempo' | null;
 type PadImport = { status: PadImportStatus; track: LibraryTrack };
 const REPEATS: (NoteRepeatDivision | null)[] = [null, '1/4', '1/8', '1/8T', '1/16', '1/16T', '1/32', '1/32T'];
-const DEFAULT_BPM = 92;
 const VITROLA_EXCERPT_SEC = 8;
 const PAD_GAP = 7;
 const BOARD_PADDING = 8;
@@ -47,7 +47,8 @@ export function PadsScreen() {
   const [returnToSteps, setReturnToSteps] = useState(false);
   const [repeat, setRepeat] = useState<NoteRepeatDivision | null>(null);
   const [fullLevel, setFullLevel] = useState(false);
-  const [bpm, setBpmState] = useState(DEFAULT_BPM);
+  // Andamento comum a Pads, Instrumentos, Estúdio e Código (Ajustes); o DJ tem o seu.
+  const [bpm, setBpm] = useSharedTempo();
   const [assignments, setAssignments] = useState<Record<string, PadAssignment>>({});
   const [imports, setImports] = useState<Record<string, PadImport>>({});
   const [steps, setSteps] = useState<Partial<Record<PadBank, Record<number, boolean[]>>>>({});
@@ -85,7 +86,6 @@ export function PadsScreen() {
     [bank, bankSteps, bankSamples]);
   const sequence = usePadSequence(engine, pattern, bpm, active, panel === 'steps');
 
-  const setBpm = useCallback((next: number) => setBpmState(Math.round(Math.max(30, Math.min(300, next)) * 10) / 10), []);
   useEffect(() => { if (active) engine.setBpm(bpm); }, [active, bpm, engine]);
 
   const setSelected = useCallback((pad: number) => {
@@ -212,12 +212,12 @@ export function PadsScreen() {
     if (next) setBpm(next);
   }, [setBpm]);
 
-  const toggleStep = useCallback((step: number) => {
+  const toggleStep = useCallback((step: number, pad = selected) => {
     setSteps(current => {
       const bankRows = current[bank] ?? {};
-      const row = [...(bankRows[selected] ?? Array<boolean>(STEP_COUNT).fill(false))];
+      const row = [...(bankRows[pad] ?? Array<boolean>(STEP_COUNT).fill(false))];
       row[step] = !row[step];
-      return { ...current, [bank]: { ...bankRows, [selected]: row } };
+      return { ...current, [bank]: { ...bankRows, [pad]: row } };
     });
   }, [bank, selected]);
 
@@ -267,8 +267,8 @@ export function PadsScreen() {
         onPress={() => setFullLevel(value => !value)} style={styles.action} />
       <ControlButton label={repeat ? `Repetição ${repeat}` : 'Repetição desligada'}
         icon="loop" text={repeat ?? 'Repetir'} active={Boolean(repeat)} onPress={() => setPanel('repeat')} style={styles.action} />
-      <ControlButton label={sequence.playing ? 'Abrir sequenciador em reprodução' : 'Abrir sequenciador'}
-        icon={sequence.playing ? 'play' : undefined} text="Passos" active={sequence.playing}
+      <ControlButton label={sequence.playing ? 'Passos: sequência tocando. Abrir o sequenciador' : 'Passos: abrir o sequenciador'}
+        icon={sequence.playing ? 'waveform' : 'pads'} text="Passos" active={sequence.playing}
         onPress={() => setPanel('steps')} style={styles.action} />
     </View>
   );
@@ -326,7 +326,8 @@ export function PadsScreen() {
           heightRatio={landscape ? 0.92 : panel === 'steps' ? 0.62 : 0.46}>
           {panel === 'steps' ? (
             <StepsSequencer pad={selected} bank={bank} bpm={bpm} colors={activeBank} rows={bankSteps ?? {}}
-              assignments={bankSamples} onPad={setSelected} onStep={toggleStep} onSample={() => openLibrary(true)}
+              assignments={bankSamples} onPad={setSelected} onStep={step => toggleStep(step)} onStepAt={(pad, step) => toggleStep(step, pad)}
+              onSample={() => openLibrary(true)}
               currentStep={sequence.currentStep} playing={sequence.playing} canPlay={Boolean(pattern)}
               playbackError={sequence.playbackError} onPlay={sequence.start} onStop={stopPads} demo={engine.kind === 'demo'} width={panelWidth} />
           ) : panel === 'repeat' ? (
@@ -352,10 +353,10 @@ function PadsHeader({ bpm, onBpm, onTap, onStop, demo }: { bpm: number; onBpm: (
       <Text accessibilityRole="header" style={[styles.title, { color: theme.ink }]} numberOfLines={1}>Pads</Text>
       {demo ? <DemoBadge /> : null}
       <View style={styles.spacer} />
-      <Pressable accessibilityRole="button" accessibilityLabel={`Ajustar andamento, ${bpm.toFixed(1)} BPM`}
+      <Pressable accessibilityRole="button" accessibilityLabel={`Ajustar andamento, ${formatTempo(bpm)}`}
         onPress={onBpm}
         style={({ pressed }) => [styles.tempo, { borderColor: theme.border, backgroundColor: pressed ? theme.elevated : theme.surface }]}>
-        <Text style={[styles.bpm, { color: theme.ink }]}>{bpm.toFixed(1)}</Text>
+        <Text style={[styles.bpm, { color: theme.ink }]}>{formatTempoValue(bpm)}</Text>
         <Text style={[styles.bpmUnit, { color: theme.muted }]}>BPM</Text>
       </Pressable>
       <ControlButton label="Marcar o tempo" icon="tap" onPress={onTap} />
@@ -458,17 +459,18 @@ function RepeatPicker({ repeat, onSelect }: {
 
 function TempoControls({ bpm, onBpm, onTap }: { bpm: number; onBpm: (bpm: number) => void; onTap: () => void }) {
   const theme = usePalette();
-  const tempo = `${bpm.toFixed(1)} BPM`;
+  const tempo = formatTempo(bpm);
   return (
     <ScrollView contentContainerStyle={styles.panelContent}>
       <Text style={[styles.tempoValue, { color: theme.ink }]}>{tempo}</Text>
-      <Fader label="Andamento" value={bpm} min={30} max={300} valueText={tempo} orientation="horizontal"
+      <Fader label="Andamento" value={bpm} min={TEMPO_MIN} max={TEMPO_MAX} valueText={tempo} orientation="horizontal"
         color={theme.accent} onChange={onBpm} />
       <View style={styles.tempoActions}>
-        <ControlButton label="Diminuir um BPM" text="−1" disabled={bpm <= 30} onPress={() => onBpm(bpm - 1)} />
-        <ControlButton label="Aumentar um BPM" text="+1" disabled={bpm >= 300} onPress={() => onBpm(bpm + 1)} />
+        <ControlButton label="Diminuir um BPM" text="−1" disabled={bpm <= TEMPO_MIN} onPress={() => onBpm(bpm - 1)} />
+        <ControlButton label="Aumentar um BPM" text="+1" disabled={bpm >= TEMPO_MAX} onPress={() => onBpm(bpm + 1)} />
         <ControlButton label="Marcar o tempo" text="Marcar tempo" icon="tap" onPress={onTap} style={styles.action} />
       </View>
+      <Text style={[styles.slotLabel, { color: theme.muted }]}>O mesmo andamento vale para Instrumentos, Estúdio e Código.</Text>
     </ScrollView>
   );
 }

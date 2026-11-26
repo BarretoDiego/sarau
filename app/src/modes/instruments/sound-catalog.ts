@@ -7,6 +7,7 @@ import { NEUTRAL_PIECE, NEUTRAL_TWEAK, type VoiceTweak } from '../../engine/inst
 import type { InstrumentVoiceId } from '../../engine/types.ts';
 import type { AcervoInstrument } from '../../library/acervo.ts';
 import { compatibleInstruments, type SarauInstrumentKind } from '../../library/instrument-cache.ts';
+import { formatDecimal } from '../../ui/format.ts';
 import type { StringVoice } from './melodic-theory.ts';
 
 export type SoundSlot = SarauInstrumentKind;
@@ -155,7 +156,7 @@ export function soundOptions(slot: SoundSlot, instruments: readonly AcervoInstru
 
 export function optionChoice(option: SoundOption): SoundChoice {
   return option.kind === 'synth' ? { source: 'synth', voice: option.voice }
-    : { source: 'acervo', voice: option.voice, itemId: option.instrument.itemId, name: option.instrument.name };
+    : { source: 'acervo', voice: option.voice, itemId: option.instrument.itemId, name: instrumentDisplayName(option.instrument) };
 }
 
 /** Vozes do motor que uma escolha deixa com timbre do Acervo (as outras do mesmo slot voltam ao sintetizado). */
@@ -168,8 +169,118 @@ export function voicesToReset(slot: SoundSlot, previous: SoundChoice, next: Soun
 export function formatBytes(bytes: number) {
   if (!(bytes > 0)) return '';
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0).replace('.', ',')} MB`;
-  return `${(bytes / 1024 / 1024 / 1024).toFixed(1).replace('.', ',')} GB`;
+  if (bytes < 1024 * 1024 * 1024) return `${formatDecimal(bytes / 1024 / 1024, bytes < 10 * 1024 * 1024 ? 1 : 0)} MB`;
+  return `${formatDecimal(bytes / 1024 / 1024 / 1024, 1)} GB`;
+}
+
+/**
+ * Nomes de exibição dos packs conhecidos do Acervo (pelo nome do item, depois pelo do pack).
+ * O nome cru do arquivo ("TenorSaxophone-20200717") fica só nos créditos.
+ */
+const CURATED_NAMES: readonly (readonly [RegExp, string])[] = [
+  [/^meta-?piano\b/, 'Piano (Meta Open Sound)'],
+  [/^meta-?nylon/, 'Violão nylon (Meta Open Sound)'],
+  [/^meta-?steel/, 'Violão aço (Meta Open Sound)'],
+  [/^tenor-?sax/, 'Saxofone tenor'],
+  [/^tubular-?bells/, 'Sinos tubulares'],
+  [/^muldjord-?kit/, 'Bateria acústica MuldjordKit'],
+  [/^hang-?d-?minor/, 'Hang em Ré menor'],
+  [/^clarinet/, 'Clarinete'],
+  [/^concert-?harp/, 'Harpa de concerto'],
+  [/^finger-?bass-?yr/, 'Baixo Yamaha dedilhado'],
+  [/^picked-?bass-?yr/, 'Baixo Yamaha com palheta'],
+  [/^e-?guitar.*\bclean\b/, 'Guitarra elétrica limpa'],
+];
+
+/** Tira data (`20200717`) e versão (`1.0.0`, `v2`) do fim de um nome. */
+function stripVersion(name: string) {
+  let out = name.trim();
+  for (let i = 0; i < 3; i++) {
+    const next = out
+      .replace(/[\s_-]*\(?(?:19|20)\d{6}\)?$/, '')
+      .replace(/[\s_-]*\(?v?\d+(?:\.\d+){1,3}\)?$/i, '')
+      .trim();
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
+/** "TenorSaxophone-20200717" → "Tenor Saxophone". */
+function humanize(name: string) {
+  return stripVersion(name)
+    .replace(/([a-zà-ÿ])([A-Z])/g, '$1 $2')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Nome cru: data/versão, camelCase colado, hífen/sublinhado ou tudo minúsculo. */
+function looksRaw(name: string) {
+  return /\d{6,}|\d+\.\d+|[a-z][A-Z]|[_-]/.test(name) || name === name.toLowerCase();
+}
+
+/**
+ * Nome amigável de um instrumento do Acervo para cards, botão "Som" e leitores de tela:
+ * mapa curado → produto do pack ("FreePats - Sax Tenor" → "Sax Tenor"; um nome de uma palavra
+ * leva o fornecedor: "Piano (Meta Open Sound)") → nome do item, sem datas nem versões.
+ */
+export function instrumentDisplayName(instrument: Pick<AcervoInstrument, 'name' | 'packName'>): string {
+  const item = instrument.name.trim();
+  const pack = (instrument.packName ?? '').trim();
+  const key = (text: string) => text.toLowerCase().replace(/\s+/g, '-');
+  for (const [pattern, label] of CURATED_NAMES) {
+    if (pattern.test(key(item))) return label;
+  }
+  const dash = pack.indexOf(' - ');
+  if (dash > 0) {
+    const vendor = pack.slice(0, dash).trim();
+    const product = stripVersion(pack.slice(dash + 3));
+    if (product) return /\s/.test(product) ? product : `${product} (${vendor})`;
+  }
+  if (item && !looksRaw(item)) return item;
+  return humanize(item) || stripVersion(pack) || 'Instrumento do Acervo';
+}
+
+/** Página da licença (Creative Commons conhecidas; senão a página SPDX). */
+export function licenseUrl(license: string): string | null {
+  const id = license.trim();
+  if (!id) return null;
+  if (/^CC0-1\.0$/i.test(id)) return 'https://creativecommons.org/publicdomain/zero/1.0/';
+  const cc = /^CC-(BY(?:-(?:NC|SA|ND))*)-(\d\.\d)$/i.exec(id);
+  if (cc) return `https://creativecommons.org/licenses/${cc[1].toLowerCase()}/${cc[2]}/`;
+  return /^[A-Za-z0-9.+-]+$/.test(id) ? `https://spdx.org/licenses/${id}.html` : null;
+}
+
+/** Texto com URLs separadas, para mostrar os endereços da atribuição como links. */
+export function linkSegments(text: string): { text: string; url?: string }[] {
+  const out: { text: string; url?: string }[] = [];
+  let last = 0;
+  for (const match of text.matchAll(/https?:\/\/[^\s<>"]+/g)) {
+    const url = match[0].replace(/[.,;:!?)\]]+$/, '');
+    const start = match.index ?? 0;
+    if (start > last) out.push({ text: text.slice(last, start) });
+    out.push({ text: url, url });
+    last = start + url.length;
+  }
+  if (last < text.length) out.push({ text: text.slice(last) });
+  return out;
+}
+
+export type InstrumentCredits = {
+  title: string; pack: string; item: string; license: string; licenseUrl: string | null; attribution: string | null;
+};
+
+/** Créditos completos de um instrumento (área "Créditos" do seletor). */
+export function instrumentCredits(instrument: AcervoInstrument): InstrumentCredits {
+  return {
+    title: instrumentDisplayName(instrument),
+    pack: instrument.packName,
+    item: instrument.name,
+    license: instrument.license,
+    licenseUrl: licenseUrl(instrument.license),
+    attribution: instrument.attribution?.trim() || null,
+  };
 }
 
 /** Paleta por família para os cards sem arte (sem marcas, só cor e monograma). */

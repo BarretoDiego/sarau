@@ -102,6 +102,26 @@ export function chordBank(root: number, keyMode: KeyMode, custom?: Chord): Chord
   ];
 }
 
+const RECOGNIZED: readonly ChordQuality[] = ['major', 'minor', 'diminished', 'dominant7', 'major7', 'minor7', 'sus4', 'sus2'];
+
+/**
+ * Nome do acorde que uma tecla toca no modo Acordes/Arpejo (`keyboardChord`). Tenta primeiro o
+ * baixo como fundamental, depois as outras notas (inversões e os sus da pentatônica).
+ */
+export function chordFromNotes(notes: readonly number[]): Chord | null {
+  if (notes.length < 3) return null;
+  const bass = Math.min(...notes);
+  const classes = [...new Set(notes.map(pitchClass))];
+  const roots = [pitchClass(bass), ...classes.filter(pc => pc !== pitchClass(bass))];
+  for (const root of roots) {
+    for (const quality of RECOGNIZED) {
+      const tones = CHORD_INTERVALS[quality].map(interval => pitchClass(root + interval));
+      if (tones.length === classes.length && tones.every(tone => classes.includes(tone))) return { root, quality };
+    }
+  }
+  return null;
+}
+
 export function chordLabel(chord: Chord, spoken = false) {
   return spoken
     ? `${noteName(chord.root, false)} ${CHORD_DESCRIPTION[chord.quality]}`

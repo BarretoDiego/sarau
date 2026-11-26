@@ -1,15 +1,17 @@
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
-import { memo, useEffect, useMemo } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { memo, useEffect, useMemo, useState } from 'react';
+import { ActivityIndicator, Linking, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useRouter } from '../../nav/router';
 import { ControlButton } from '../../ui/controls';
 import { SarauIcon } from '../../ui/icons';
 import { Sheet } from '../../ui/sheet';
 import { usePalette } from '../../vendor/vitrola/primitives';
 import {
-  FAMILY_COLORS, FAMILY_LABELS, choiceId, formatBytes, soundOptions, type SoundOption, type SoundSlot,
+  FAMILY_COLORS, choiceId, instrumentCredits, instrumentDisplayName, linkSegments, soundOptions,
+  type SoundOption, type SoundSlot,
 } from './sound-catalog';
+import { soundCardText } from './sound-card';
 import type { SoundController, SoundState } from './sound-controller';
 
 const VOICE_ART: Record<string, number> = {
@@ -35,7 +37,7 @@ function cardArt(option: SoundOption): { image?: number; keyboard?: boolean; col
   const { instrument } = option;
   const colors = FAMILY_COLORS[instrument.family] ?? FAMILY_COLORS.other;
   const image = instrument.family === 'strings' || instrument.family === 'bass' || instrument.family === 'drums' ? VOICE_ART[option.voice] : undefined;
-  return { image, keyboard: instrument.family === 'keys', colors, mark: monogram(instrument.name) };
+  return { image, keyboard: instrument.family === 'keys', colors, mark: monogram(instrumentDisplayName(instrument)) };
 }
 
 const BLACK_AFTER = [true, true, false, true, true, true, false];
@@ -137,6 +139,7 @@ export function SoundBrowser({ slot, state, controller, onClose, onPreviewSynth,
           <Text style={[styles.caption, { color: theme.muted }]}>Nenhum instrumento do Acervo combina com {SLOT_TITLES[slot].toLowerCase()} ainda.</Text>
         ) : null}
         <View style={styles.grid}>{acervo.map(renderCard)}</View>
+        {acervo.length ? <Credits options={acervo} /> : null}
       </ScrollView>
     </Sheet>
   );
@@ -159,28 +162,13 @@ const SoundCard = memo(function SoundCard({ option, state, selected, width, busy
   const plan = acervo ? state.plans[acervo.itemId] : undefined;
   const loadingHere = state.jobs && Object.values(state.jobs).some(job => job?.optionId === option.id);
   const previewing = state.previewing === option.id;
-  const name = acervo ? acervo.name : option.kind === 'synth' ? option.name : '';
-  const family = acervo ? FAMILY_LABELS[acervo.family] : option.kind === 'synth' ? option.family : '';
-
-  let statusText: string;
-  let statusColor: string = theme.muted;
-  if (selected) { statusText = 'Em uso'; statusColor = theme.accent; }
-  else if (!acervo) statusText = 'Pronto, sem download';
-  else if (status?.state === 'downloading') statusText = `Baixando ${Math.round(status.fraction * 100)}%`;
-  else if (status?.state === 'error') { statusText = 'Erro · tentar de novo'; statusColor = theme.danger; }
-  else if (status?.state === 'ready' || plan && plan.missingBytes === 0) statusText = 'Pronto no aparelho';
-  else statusText = plan ? `Baixar · ${formatBytes(plan.missingBytes)}` : `Baixar · até ${formatBytes(acervo.totalBytes)}`;
-
-  const details = acervo ? [
-    plan ? `${plan.zones} de ${plan.allZones} amostras` : `${acervo.zoneCount} amostras`,
-    plan && (status?.state === 'ready' || plan.missingBytes === 0) ? `${formatBytes(plan.bytes)} no aparelho` : null,
-    acervo.license,
-  ].filter(Boolean).join(' · ') : option.kind === 'synth' ? option.description : '';
-  const label = `${name}, ${family}. ${statusText}.${acervo ? ` Licença ${acervo.license}${acervo.attribution ? `, ${acervo.attribution}` : ''}.` : ''}`;
+  const text = soundCardText(option, { selected, status, plan });
+  const name = text.title;
+  const statusColor = text.tone === 'accent' ? theme.accent : text.tone === 'danger' ? theme.danger : theme.muted;
 
   return (
     <View style={[styles.card, { width, minWidth: 148, borderColor: selected ? theme.accent : theme.border, backgroundColor: theme.surface }]}>
-      <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected, disabled: busy }}
+      <Pressable accessibilityRole="button" accessibilityLabel={text.accessibilityLabel} accessibilityState={{ selected, disabled: busy }}
         accessibilityHint={selected ? undefined : acervo && status?.state !== 'ready' ? 'Baixa e passa a usar este som' : 'Passa a usar este som'}
         disabled={busy} onPress={status?.state === 'error' ? onRetry : onSelect}
         style={({ pressed }) => [styles.cardPress, { opacity: busy && !loadingHere ? 0.6 : pressed ? 0.85 : 1 }]}>
@@ -189,7 +177,6 @@ const SoundCard = memo(function SoundCard({ option, state, selected, width, busy
           {art.keyboard ? <KeyboardArt />
             : art.image ? <Image accessible={false} source={art.image} contentFit="cover" style={StyleSheet.absoluteFill} />
             : <Text style={styles.mark}>{art.mark}</Text>}
-          {art.keyboard && option.kind === 'acervo' ? <Text style={[styles.mark, styles.markOver]}>{art.mark}</Text> : null}
           {selected ? <View style={[styles.check, { backgroundColor: theme.accent }]}><SarauIcon name="check" color={theme.accentInk} size={14} /></View> : null}
           {status?.state === 'downloading' ? (
             <View style={styles.artProgress}><View style={[styles.artProgressFill, { width: `${Math.round(status.fraction * 100)}%`, backgroundColor: theme.accent }]} /></View>
@@ -197,13 +184,12 @@ const SoundCard = memo(function SoundCard({ option, state, selected, width, busy
         </View>
         <View style={styles.cardBody}>
           <Text numberOfLines={2} style={[styles.cardTitle, { color: theme.ink }]}>{name}</Text>
-          <Text numberOfLines={1} style={[styles.caption, { color: theme.muted }]}>{family}</Text>
-          <Text numberOfLines={2} style={[styles.small, { color: theme.muted }]}>{details}</Text>
-          {acervo?.attribution ? <Text numberOfLines={2} style={[styles.small, { color: theme.muted }]}>{acervo.attribution}</Text> : null}
+          <Text numberOfLines={1} style={[styles.caption, { color: theme.muted }]}>{text.family}</Text>
+          {text.details ? <Text numberOfLines={2} style={[styles.small, { color: theme.muted }]}>{text.details}</Text> : null}
         </View>
       </Pressable>
       <View style={styles.cardFooter}>
-        <Text numberOfLines={2} style={[styles.status, { color: statusColor }]}>{statusText}</Text>
+        <Text numberOfLines={2} style={[styles.status, { color: statusColor }]}>{text.status}</Text>
         {onPreview ? (
           <ControlButton label={previewing ? `Parar prévia de ${name}` : `Ouvir prévia de ${name}`} icon={previewing ? 'stop' : 'headphones'}
             active={previewing} onPress={onPreview} />
@@ -212,6 +198,41 @@ const SoundCard = memo(function SoundCard({ option, state, selected, width, busy
     </View>
   );
 });
+
+/** Créditos e licenças dos instrumentos do Acervo listados (recolhido por padrão). */
+function Credits({ options }: { options: readonly SoundOption[] }) {
+  const theme = usePalette();
+  const [open, setOpen] = useState(false);
+  const credits = options.flatMap(option => option.kind === 'acervo' ? [instrumentCredits(option.instrument)] : []);
+  const link = (url: string, text: string, key: string) => (
+    <Text key={key} accessibilityRole="link" accessibilityHint="Abre no navegador" suppressHighlighting
+      onPress={() => void Linking.openURL(url).catch(() => {})} style={[styles.link, { color: theme.accent }]}>{text}</Text>
+  );
+  return (
+    <View style={[styles.credits, { borderColor: theme.border }]}>
+      <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }}
+        accessibilityLabel={open ? 'Ocultar créditos e licenças' : 'Mostrar créditos e licenças dos instrumentos'}
+        onPress={() => setOpen(value => !value)} style={({ pressed }) => [styles.creditsToggle, { opacity: pressed ? 0.7 : 1 }]}>
+        <Text style={[styles.section, styles.grow, { color: theme.ink }]}>Créditos</Text>
+        <SarauIcon name={open ? 'chevronUp' : 'chevronDown'} color={theme.muted} size={18} />
+      </Pressable>
+      {open ? credits.map(credit => (
+        <View key={`${credit.item}:${credit.pack}`} style={styles.credit}>
+          <Text style={[styles.bannerTitle, { color: theme.ink }]}>{credit.title}</Text>
+          <Text selectable style={[styles.small, { color: theme.muted }]}>
+            {credit.pack ? `${credit.pack} · ` : ''}{credit.item}
+          </Text>
+          <Text style={[styles.small, { color: theme.muted }]}>
+            {'Licença '}{credit.licenseUrl ? link(credit.licenseUrl, credit.license, 'license') : credit.license}
+          </Text>
+          {credit.attribution ? <Text selectable style={[styles.small, { color: theme.muted }]}>
+            {linkSegments(credit.attribution).map((part, index) => part.url ? link(part.url, part.text, String(index)) : part.text)}
+          </Text> : null}
+        </View>
+      )) : null}
+    </View>
+  );
+}
 
 const styles = StyleSheet.create({
   content: { padding: 12, gap: 10, paddingBottom: 28 },
@@ -223,7 +244,10 @@ const styles = StyleSheet.create({
   cardPress: { minHeight: 44 },
   art: { height: 64, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
   mark: { color: '#F5EDE3', fontSize: 26, fontWeight: '900', letterSpacing: 1 },
-  markOver: { position: 'absolute', right: 10, bottom: 4, fontSize: 18, textShadowColor: '#000A', textShadowRadius: 4 },
+  credits: { borderTopWidth: StyleSheet.hairlineWidth, marginTop: 6, paddingTop: 4, gap: 10 },
+  creditsToggle: { flexDirection: 'row', alignItems: 'center', minHeight: 44, gap: 8 },
+  credit: { gap: 2 },
+  link: { textDecorationLine: 'underline' },
   keyboard: { ...StyleSheet.absoluteFill, flexDirection: 'row', paddingHorizontal: 10, paddingTop: 10, gap: 2 },
   whiteKey: { flex: 1, backgroundColor: '#F1ECE2', borderBottomLeftRadius: 4, borderBottomRightRadius: 4 },
   blackKey: { position: 'absolute', right: '-32%', width: '62%', height: '58%', zIndex: 1, backgroundColor: '#17141C',

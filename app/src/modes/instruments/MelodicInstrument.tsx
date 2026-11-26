@@ -1,15 +1,18 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AppState, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions, type GestureResponderEvent } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ControlButton, Segmented } from '../../ui/controls';
+import { ControlButton } from '../../ui/controls';
 import { Sheet } from '../../ui/sheet';
 import { usePalette } from '../../vendor/vitrola/primitives';
+import { FitSegmented } from './FitSegmented';
 import { KeybedCase, KeycapArtwork, keybedPlayableWidth } from './KeybedArtwork';
-import { KEYBED_RANGES, keybedGeometry, keybedRange, type NarrowKeybedRange } from './keybed-layout';
+import {
+  KEYBED_RANGES, keybedGeometry, keybedRange, keysToolbarMetrics, keysToolbarRows, portraitKeybeds, type NarrowKeybedRange,
+} from './keybed-layout';
 import { PerformanceOptions, PerformanceSheet } from './PerformanceOptions';
 import { StringDeckBackdrop, StringLaneArtwork } from './StringDeckArtwork';
 import type { InstrumentPlayback } from './instrument-playback';
-import { arpeggioSteps, chordBank, chordLabel, chordSet, degreeLabel, keyboardChord, noteName, notesInOctave, stringVoicing, TONES,
+import { arpeggioSteps, chordBank, chordFromNotes, chordLabel, chordSet, degreeLabel, keyboardChord, noteName, notesInOctave, stringVoicing, TONES,
   type ArpeggioPattern, type Chord, type KeyMode, type Scale, type StringVoice } from './melodic-theory';
 import {
   AUTOPLAY_PATTERNS, autoplayBar, barMs, beatSubdivision, dynamicVelocity, stringPhrasePlan,
@@ -58,8 +61,10 @@ type Owner = { hit: number; sounding: number[] };
 type StringPhrase = { startedAt: number; strikes: readonly { lane: number; at: number }[] };
 const STRIKE_LIGHT_MS = 105;
 
-export function MelodicInstrument({ kind, audio, bpm, active, voice: stringVoice = 'nylon', soundButton, tone }: {
+export function MelodicInstrument({ kind, audio, bpm, active, voice: stringVoice = 'nylon', soundButton, tone, keysSpace }: {
   kind: 'keys' | 'strings'; audio: InstrumentPlayback; bpm: number; active: boolean;
+  /** Altura livre para a barra e os teclados (retrato): sobra vira uma segunda oitava. */
+  keysSpace?: number;
   /** Voz das Cordas (vem do som escolhido). */
   voice?: StringVoice;
   /** Botão "Som" (seletor de timbres). */
@@ -82,7 +87,8 @@ export function MelodicInstrument({ kind, audio, bpm, active, voice: stringVoice
   const [direction, setDirection] = useState<StrumDirection>('down');
   const [spread, setSpread] = useState<StrumSpread>('natural');
   const [keybedWidth, setKeybedWidth] = useState(0);
-  const [keyToolbarHeight, setKeyToolbarHeight] = useState(44);
+  const [keyToolbarHeight, setKeyToolbarHeight] = useState(96);
+  const [held, setHeld] = useState<Readonly<Record<string, readonly number[]>>>({});
   const [preferredKeyRange, setPreferredKeyRange] = useState<NarrowKeybedRange>('lower');
   const [keyMode, setKeyMode] = useState<KeyMode>('major');
   const voice = stringVoice;
@@ -100,15 +106,26 @@ export function MelodicInstrument({ kind, audio, bpm, active, voice: stringVoice
   const chord = chords[chordIndex];
   const strings = useMemo(() => stringVoicing(voice, chord), [voice, chord]);
   const compact = landscape && height < 500;
+  const keyboardRange = keybedRange(keybedPlayableWidth(keybedWidth, compact), preferredKeyRange);
+  const toolbarRows = keysToolbarRows(width - left - right - 24, fontScale);
+  const toolbar = keysToolbarMetrics(fontScale);
+  const portrait = !landscape && keysSpace ? portraitKeybeds(keysSpace - keyToolbarHeight - 8 - (keyboardRange !== 'all' ? 52 : 0)) : null;
+  const dualKeybed = portrait?.rows === 2;
   const keyboardHeight = compact
     ? Math.min(220, Math.max(132, height - 139 - keyToolbarHeight))
-    : Math.min(322, Math.max(180, height * 0.37));
-  const keyboardRange = keybedRange(keybedPlayableWidth(keybedWidth, compact), preferredKeyRange);
+    : portrait ? portrait.keyHeight : Math.min(322, Math.max(180, height * 0.37));
+  // Duas oitavas: a de baixo vai até 4 (a de cima, 5, é o topo do kit).
+  const lowerOctave = dualKeybed ? Math.min(octave, 4) : octave;
+  const maxOctave = dualKeybed ? 4 : 5;
+  const heldNotes = useMemo(() => new Set(Object.values(held).flat()), [held]);
+  const updateHeld = (id: string, notes: readonly number[]) => setHeld(current => {
+    const previous = current[id] ?? [];
+    if (previous.length === notes.length && previous.every((note, index) => note === notes[index])) return current;
+    return { ...current, [id]: notes };
+  });
   const stringHeight = compact
     ? Math.min(198, Math.max(124, height - bottom - 154 - stringToolbarHeight))
     : Math.max(142, Math.min(300, (width - left - right - 32) / 1.3, height * 0.36));
-  const octaveNotes = useMemo(() => notesInOctave(octave, 0, 'chromatic'), [octave]);
-  const scaleNotes = useMemo(() => new Set(notesInOctave(octave, root, scale)), [octave, root, scale]);
   const scaleLabel = SCALES.find(option => option.id === scale)?.label;
 
   useLayoutEffect(() => {
@@ -118,13 +135,20 @@ export function MelodicInstrument({ kind, audio, bpm, active, voice: stringVoice
     setStringPhrase(undefined);
   }, [active, landscape]);
 
-  const keyboardHits = (available: number): Hit[] => {
-    return keybedGeometry(octaveNotes, available, keyboardRange).map(({ pitch, black, left, width }) => ({
-      id: pitch, name: noteName(pitch, false), label: noteName(pitch),
-      notes: keyAction === 'notes' ? [pitch] : keyboardChord(pitch, root, scale),
-      black, muted: !scaleNotes.has(pitch), tonic: pitch % 12 === root,
-      left, width, height: black ? keyboardHeight * 0.61 : keyboardHeight,
-    }));
+  const keyboardHits = (available: number, keyOctave: number): Hit[] => {
+    const scaleNotes = new Set(notesInOctave(keyOctave, root, scale));
+    return keybedGeometry(notesInOctave(keyOctave, 0, 'chromatic'), available, keyboardRange).map(({ pitch, black, left, width }) => {
+      const muted = !scaleNotes.has(pitch);
+      const notes = keyAction === 'notes' ? [pitch] : keyboardChord(pitch, root, scale);
+      // Acordes/Arpejo: a tecla mostra o acorde que toca ("Lám") e o leitor diz "Acorde Lá menor".
+      const chord = keyAction === 'notes' || muted ? null : chordFromNotes(notes);
+      return {
+        id: pitch, notes, black, muted, tonic: pitch % 12 === root,
+        name: chord ? chordLabel(chord) : noteName(pitch, false),
+        label: chord ? `${keyAction === 'arpeggio' ? 'Arpejo de' : 'Acorde'} ${chordLabel(chord, true)}` : noteName(pitch),
+        left, width, height: black ? keyboardHeight * 0.61 : keyboardHeight,
+      };
+    });
   };
 
   const stringHits = (available: number): Hit[] => strings.map((pitch, index) => {
@@ -181,7 +205,7 @@ export function MelodicInstrument({ kind, audio, bpm, active, voice: stringVoice
   };
   const rootLabel = `Tom, ${TONES[root]}`;
   const performanceButton = <ControlButton label={kind === 'keys' ? 'Configurar execução das teclas' : 'Configurar execução das cordas'}
-    icon="studio" onPress={() => setPanel('performance')} />;
+    icon="mixer" onPress={() => setPanel('performance')} />;
   const stringActions = kind === 'strings' && (
     <View style={styles.toolbar}>
       {autoplay === 'off' ? <>
@@ -195,24 +219,42 @@ export function MelodicInstrument({ kind, audio, bpm, active, voice: stringVoice
     </View>
   );
 
+  const flexButton = (basis: number) => [styles.flexButton, { flexBasis: basis }];
+  const toneButton = <ControlButton label={rootLabel} text={`Tom · ${TONES[root]}`} onPress={() => setPanel('tone')} style={flexButton(toolbar.tone)} />;
+  const scaleButton = <ControlButton label={`Escala, ${scaleLabel}`} text={scaleLabel} onPress={() => setPanel('scale')} style={flexButton(toolbar.scale)} />;
+  const octaveControl = (
+    <View style={styles.register}>
+      <ControlButton label="Oitava abaixo" text="−" disabled={lowerOctave <= 2} onPress={() => setOctave(Math.max(2, lowerOctave - 1))} />
+      <Text style={[styles.octaveText, { color: theme.muted }]} accessibilityLabel={dualKeybed ? `Oitavas ${lowerOctave} e ${lowerOctave + 1}` : `Oitava ${octave}`}>
+        {dualKeybed ? `${lowerOctave}–${lowerOctave + 1}` : octave}
+      </Text>
+      <ControlButton label="Oitava acima" text="+" disabled={lowerOctave >= maxOctave} onPress={() => setOctave(Math.min(maxOctave, lowerOctave + 1))} />
+    </View>
+  );
+  const sustainButton = <ControlButton label={sustain ? 'Desligar pedal de sustain' : 'Ligar pedal de sustain'}
+    text="Sustain" active={sustain && keyAction !== 'arpeggio'} disabled={keyAction === 'arpeggio'}
+    onPress={() => setSustain(value => !value)} style={toolbarRows === 'triple' ? flexButton(toolbar.sustain) : undefined} />;
+  const keyActions = (
+    <View style={toolbarRows === 'triple' ? undefined : [styles.grow, { minWidth: toolbar.actions }]}>
+      <FitSegmented label="Execução do teclado" options={KEY_ACTIONS} value={keyAction} onChange={setKeyAction} />
+    </View>
+  );
+
   return (
     <View style={styles.root}>
       {kind === 'keys' ? (
         <>
-          <View style={styles.toolbar} onLayout={event => setKeyToolbarHeight(event.nativeEvent.layout.height)}>
-            <ControlButton label={rootLabel} text={`Tom · ${TONES[root]}`} onPress={() => setPanel('tone')} />
-            <ControlButton label={`Escala, ${scaleLabel}`} text={scaleLabel} onPress={() => setPanel('scale')} />
-            <View style={styles.register}>
-              <ControlButton label="Oitava abaixo" text="−" disabled={octave <= 2} onPress={() => setOctave(value => Math.max(2, value - 1))} />
-              <Text style={[styles.octaveText, { color: theme.muted }]} accessibilityLabel={`Oitava ${octave}`}>{octave}</Text>
-              <ControlButton label="Oitava acima" text="+" disabled={octave >= 5} onPress={() => setOctave(value => Math.min(5, value + 1))} />
-            </View>
-            <ControlButton label={sustain ? 'Desligar pedal de sustain' : 'Ligar pedal de sustain'}
-              text="Sustain" active={sustain && keyAction !== 'arpeggio'} disabled={keyAction === 'arpeggio'}
-              onPress={() => setSustain(value => !value)} />
-            {soundButton}
-            {performanceButton}
-            <View style={styles.grow}><Segmented label="Execução do teclado" options={KEY_ACTIONS} value={keyAction} onChange={setKeyAction} /></View>
+          <View style={styles.toolbarBlock} onLayout={event => setKeyToolbarHeight(event.nativeEvent.layout.height)}>
+            {toolbarRows === 'single' ? (
+              <View style={styles.row}>{toneButton}{scaleButton}{octaveControl}{sustainButton}{soundButton}{performanceButton}{keyActions}</View>
+            ) : toolbarRows === 'double' ? <>
+              <View style={styles.row}>{toneButton}{scaleButton}{octaveControl}{sustainButton}</View>
+              <View style={styles.row}>{soundButton}{performanceButton}{keyActions}</View>
+            </> : <>
+              <View style={styles.row}>{toneButton}{scaleButton}</View>
+              <View style={styles.row}>{octaveControl}{sustainButton}{soundButton}{performanceButton}</View>
+              {keyActions}
+            </>}
           </View>
           {keyboardRange !== 'all' ? (
             <View style={styles.toolbar}>
@@ -222,16 +264,21 @@ export function MelodicInstrument({ kind, audio, bpm, active, voice: stringVoice
               ))}
             </View>
           ) : null}
-          <View onLayout={event => {
+          <View style={styles.keybeds} onLayout={event => {
             const measured = event.nativeEvent.layout.width;
             if (measured > 0) setKeybedWidth(measured);
           }}>
-            <PlayableSurface
-              key={`keys-${octave}-${root}-${scale}-${keyAction}-${keyboardHeight}-${keyboardRange}-${arpeggioPattern}-${arpeggioOctaves}`}
-              active={active} audio={audio} voice="piano" compact={compact} height={keyboardHeight} hitsForWidth={keyboardHits}
-              arpeggio={keyAction === 'arpeggio'} arpeggioPattern={arpeggioPattern} arpeggioOctaves={Number(arpeggioOctaves)}
-              bpm={bpm} division={division} dynamics={dynamics}
-              sustain={sustain && keyAction !== 'arpeggio'} />
+            {(dualKeybed ? [lowerOctave + 1, lowerOctave] : [lowerOctave]).map(keyOctave => (
+              <PlayableSurface
+                key={`keys-${keyOctave}-${root}-${scale}-${keyAction}-${keyboardHeight}-${keyboardRange}-${arpeggioPattern}-${arpeggioOctaves}`}
+                active={active} audio={audio} voice="piano" compact={compact} height={keyboardHeight}
+                hitsForWidth={available => keyboardHits(available, keyOctave)}
+                arpeggio={keyAction === 'arpeggio'} arpeggioPattern={arpeggioPattern} arpeggioOctaves={Number(arpeggioOctaves)}
+                bpm={bpm} division={division} dynamics={dynamics}
+                sustain={sustain && keyAction !== 'arpeggio'}
+                echo={keyAction === 'notes' ? undefined : heldNotes}
+                onHeld={keyAction === 'notes' ? undefined : notes => updateHeld(String(keyOctave), notes)} />
+            ))}
           </View>
         </>
       ) : (
@@ -239,8 +286,8 @@ export function MelodicInstrument({ kind, audio, bpm, active, voice: stringVoice
           <View style={styles.toolbar} onLayout={event => setStringToolbarHeight(event.nativeEvent.layout.height)}>
             {soundButton}
             <ControlButton label={rootLabel} text={TONES[root]} onPress={() => setPanel('tone')} />
-            <View style={[styles.stringMode, { width: 164 + Math.max(0, fontScale - 1) * 55 }]}>
-              <Segmented label="Modo do tom" options={KEY_MODES} value={keyMode} onChange={setKeyMode} />
+            <View style={[styles.stringMode, { width: 164 + Math.max(0, fontScale - 1) * 70 }]}>
+              <FitSegmented label="Modo do tom" options={KEY_MODES} value={keyMode} onChange={setKeyMode} />
             </View>
             {compact ? stringActions : null}
           </View>
@@ -340,11 +387,15 @@ function ToneGrid({ value, onChange }: { value: number; onChange: (root: number)
 }
 
 function PlayableSurface({ active, audio, voice, height, hitsForWidth, compact, bpm, division, dynamics, sustain = false,
-  arpeggio = false, arpeggioPattern = 'up', arpeggioOctaves = 1, resetKey, stringPhrase }: {
+  arpeggio = false, arpeggioPattern = 'up', arpeggioOctaves = 1, resetKey, stringPhrase, echo, onHeld }: {
   active: boolean;
   audio: InstrumentPlayback; voice: 'piano' | StringVoice; height: number; hitsForWidth: (width: number) => Hit[];
   compact: boolean; bpm: number; division: BeatDivision; dynamics: Dynamics; sustain?: boolean;
   arpeggio?: boolean; arpeggioPattern?: ArpeggioPattern; arpeggioOctaves?: number; resetKey?: string; stringPhrase?: StringPhrase;
+  /** Notas do acorde segurado (em qualquer teclado): as teclas delas acendem de leve. */
+  echo?: ReadonlySet<number>;
+  /** Avisa as notas que as teclas seguradas tocam (para `echo`). */
+  onHeld?: (notes: readonly number[]) => void;
 }) {
   const theme = usePalette();
   const [width, setWidth] = useState(0);
@@ -361,6 +412,14 @@ function PlayableSurface({ active, audio, voice, height, hitsForWidth, compact, 
   audioRef.current = audio;
   const enabled = active && audio.enabled;
   const hits = width > 0 ? hitsForWidth(width) : [];
+  const hitsRef = useRef(hits);
+  hitsRef.current = hits;
+  const onHeldRef = useRef(onHeld);
+  onHeldRef.current = onHeld;
+  useEffect(() => {
+    onHeldRef.current?.(hitsRef.current.filter(hit => pressed.has(hit.id) && !hit.muted).flatMap(hit => hit.notes));
+  }, [pressed]);
+  useEffect(() => () => onHeldRef.current?.([]), []);
 
   useLayoutEffect(() => {
     setStruck(current => current.size ? new Set() : current);
@@ -533,7 +592,8 @@ function PlayableSurface({ active, audio, voice, height, hitsForWidth, compact, 
               }}
               style={[styles.hit, { left: hit.left, width: hit.width, height: hit.height }]}>
               {voice === 'piano'
-                ? <KeycapArtwork black={!!hit.black} muted={!!hit.muted} lit={lit} tonic={!!hit.tonic} note={hit.name} accent={theme.accent} />
+                ? <KeycapArtwork black={!!hit.black} muted={!!hit.muted} lit={lit} echo={!lit && Boolean(echo?.has(hit.id))}
+                  tonic={!!hit.tonic} note={hit.name} accent={theme.accent} />
                 : <StringLaneArtwork voice={voice} index={hit.id} count={hits.length} lit={lit} note={hit.name} accent={theme.accent} />}
             </View>
           );
@@ -549,7 +609,11 @@ const styles = StyleSheet.create({
   root: { gap: 8 },
   toolbar: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
   stringMode: { maxWidth: '100%' },
-  grow: { flex: 1, minWidth: 180 },
+  grow: { flex: 1 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  toolbarBlock: { gap: 6 },
+  flexButton: { flexGrow: 1, flexShrink: 1, paddingHorizontal: 8 },
+  keybeds: { gap: 8 },
   keyRangeOption: { flex: 1 },
   register: { flexDirection: 'row', gap: 5, alignItems: 'center' },
   octaveText: { minWidth: 13, textAlign: 'center', fontWeight: '800', fontVariant: ['tabular-nums'] },

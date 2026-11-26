@@ -25,3 +25,17 @@ test('the playhead wraps at the end of each sixteen-step bar', () => {
   assert.equal(stepAtCycle(2.999), 15);
   assert.equal(stepAtCycle(3), 0);
 });
+
+test('the full-pattern view lists every pad of the bank with its marked steps', async () => {
+  const { describeSteps, patternSummary } = await import('./step-pattern.ts');
+  const row = (...steps: number[]) => Array.from({ length: 16 }, (_, index) => steps.includes(index));
+  const summary = patternSummary({ 0: row(0, 4, 8, 12), 3: row(2), 9: row() }, pad => pad === 0 || pad === 9);
+  assert.equal(summary.length, 16);
+  assert.deepEqual(summary[0], { pad: 0, loaded: true, steps: [0, 4, 8, 12] });
+  assert.deepEqual(summary[3], { pad: 3, loaded: false, steps: [2] });
+  assert.deepEqual(summary[9], { pad: 9, loaded: true, steps: [] });
+  assert.deepEqual(summary[15], { pad: 15, loaded: false, steps: [] });
+  assert.equal(describeSteps(summary[0].steps), 'passos 1, 5, 9 e 13');
+  assert.equal(describeSteps([2]), 'passo 3');
+  assert.equal(describeSteps([]), 'sem passos');
+});

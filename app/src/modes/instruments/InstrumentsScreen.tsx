@@ -3,8 +3,10 @@ import { isAvailableAsync, shareAsync } from 'expo-sharing';
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentRef } from 'react';
 import { ActivityIndicator, Platform, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useSharedTempo } from '../../config/settings';
+import { TEMPO_MAX, TEMPO_MIN, formatTempo } from '../../config/tempo';
 import { useRouter } from '../../nav/router';
-import { ControlButton, Fader, Segmented } from '../../ui/controls';
+import { ControlButton, Fader } from '../../ui/controls';
 import { useMasterRecording } from '../../ui/record-button';
 import { usePaletteFor } from '../../ui/cover';
 import { Screen, TopBar } from '../../ui/screen';
@@ -16,6 +18,8 @@ import { LibraryPanel } from '../../ui/library-panel';
 import { DrumInstrument } from './DrumInstrument';
 import { DRUM_PIECES } from './drum-pattern';
 import { MelodicInstrument } from './MelodicInstrument';
+import { FitSegmented } from './FitSegmented';
+import { instrumentHeaderLayout } from './header-layout';
 import { encodeInstrumentMidi } from './instrument-midi';
 import type { InstrumentPlayback } from './instrument-playback';
 import { useInstruments } from './instrument-session';
@@ -44,6 +48,8 @@ const INSTRUMENTS = [
 ] as const;
 type Instrument = typeof INSTRUMENTS[number]['id'];
 const ARTWORK: Record<Instrument, string> = { keys: 'sarau-electric-piano', strings: 'sarau-nylon-strings', drums: 'sarau-drum-machine' };
+/** Busca inicial do Acervo ao trocar o som de uma peça (os samples têm nomes em inglês: Kick_01…). */
+const PIECE_QUERIES = ['kick', 'snare', 'hihat', 'hihat', 'tom', 'tom', 'clap', 'crash'] as const;
 
 export function InstrumentsScreen() {
   const theme = usePalette();
@@ -53,9 +59,12 @@ export function InstrumentsScreen() {
   const active = route === 'instruments';
   const [instrument, setInstrument] = useState<Instrument>('keys');
   const instrumentScroll = useRef<ComponentRef<typeof ScrollView>>(null);
-  const [bpm, setBpm] = useState(92);
+  const [bpm, setBpm] = useSharedTempo();
+  const tempoText = formatTempo(bpm);
   const [showTempo, setShowTempo] = useState(false);
   const [showTake, setShowTake] = useState(false);
+  const [viewport, setViewport] = useState(0);
+  const [tabsHeight, setTabsHeight] = useState(50);
   const artwork = usePaletteFor(ARTWORK[instrument]);
   const { kit, prepare, audio, error, recording, takeAudio, takeBusy, toggleRecording, take, playingTake, playTake } = useInstruments();
   // A tomada grava o MIDI (Estúdio) e, se nenhuma outra gravação estiver em curso, o áudio do
@@ -71,10 +80,10 @@ export function InstrumentsScreen() {
   const drumNames = Object.fromEntries(Object.entries(soundState.prefs.drumPieces).map(([piece, sample]) => [piece, sample?.title]));
   const landscape = width > height;
   const horizontal = landscape && width - insets.left - insets.right >= 566;
-  const compact = width < 410 || horizontal || fontScale >= 1.3 || Boolean(take);
-  const stackedActions = !horizontal && (fontScale >= 1.7
-    || fontScale >= 1.3 && (width < 385 || Boolean(take))
-    || Boolean(take) && width < 365);
+  const compact = width < 410 || horizontal || fontScale >= 1.3;
+  // Mesma forma com ou sem tomada: depende só do espaço e da fonte.
+  const header = instrumentHeaderLayout({ width: width - insets.left - insets.right, fontScale, horizontal });
+  const stackedActions = header.stacked;
   const previousLandscape = useRef(landscape);
 
   useLayoutEffect(() => {
@@ -100,15 +109,16 @@ export function InstrumentsScreen() {
     setInstrument(next);
   };
 
-  const tabs = <Segmented options={INSTRUMENTS} value={instrument} onChange={selectInstrument} label="Instrumento" />;
+  const tabs = <FitSegmented options={INSTRUMENTS} value={instrument} onChange={selectInstrument} label="Instrumento" />;
   const actions = <View style={[styles.actions, stackedActions && styles.stackedActions]}>
-    <ControlButton label={`Ajustar andamento, ${bpm} BPM`} icon="metronome" text={compact ? String(bpm) : `${bpm} BPM`}
+    <ControlButton label={`Ajustar andamento, ${tempoText}`} icon="metronome" text={tempoText}
       onPress={() => setShowTempo(true)} />
     <ControlButton label={recording ? 'Finalizar tomada' : 'Gravar tomada'} icon={recording ? 'stop' : 'record'}
-      text={compact ? undefined : recording ? 'Finalizar' : 'Gravar'} color={theme.danger}
+      text={header.recordText ? recording ? 'Finalizar' : 'Gravar' : undefined} color={theme.danger}
       disabled={kit !== 'ready' || playingTake || takeBusy} active={recording} onPress={() => toggleRecording(bpm)} />
-    {take ? <ControlButton label="Abrir tomada MIDI" icon="library"
-      active={playingTake} onPress={() => setShowTake(true)} /> : null}
+    <ControlButton label={take ? `Tomada: ${take.notes.length} ${take.notes.length === 1 ? 'nota' : 'notas'}. Abrir para tocar, exportar ou levar ao Estúdio`
+      : 'Tomada: nenhuma gravada ainda'} text="Tomada"
+      disabled={!take || recording} active={playingTake} onPress={() => setShowTake(true)} />
   </View>;
 
   return (
@@ -119,14 +129,15 @@ export function InstrumentsScreen() {
         <ControlButton label="Voltar" icon="back" onPress={back} />
         <View style={styles.landscapeTabs}>{tabs}</View>
         {actions}
-      </GlassSurface> : <TopBar title="Instrumentos" compact={compact}
+      </GlassSurface> : <TopBar title="Instrumentos" compact={horizontal}
         stackedActions={stackedActions}
         subtitle={takeStatus?.short ?? (kit === 'demo' ? 'Demonstração sem áudio' : undefined)}
         right={actions} />}
-      <ScrollView ref={instrumentScroll} keyboardShouldPersistTaps="handled" style={{ marginBottom: insets.bottom }} contentContainerStyle={[styles.content, {
+      <ScrollView ref={instrumentScroll} keyboardShouldPersistTaps="handled" style={{ marginBottom: insets.bottom }}
+        onLayout={event => setViewport(event.nativeEvent.layout.height)} contentContainerStyle={[styles.content, {
         paddingLeft: insets.left + 12, paddingRight: insets.right + 12, paddingBottom: 16,
       }]}>
-        {horizontal ? null : tabs}
+        {horizontal ? null : <View onLayout={event => setTabsHeight(event.nativeEvent.layout.height)}>{tabs}</View>}
         {kit === 'loading' || kit === 'idle' ? <View style={[styles.state, { backgroundColor: theme.surface }]}>
           <ActivityIndicator color={theme.accent} />
           <Text accessibilityLiveRegion="polite" style={{ color: theme.muted }}>Preparando timbres…</Text>
@@ -152,6 +163,7 @@ export function InstrumentsScreen() {
                   onChooseSample={piece => setPieceLibrary(piece)}
                   onResetSample={piece => void sounds.controller.resetDrumPiece(piece)} />
                 : <MelodicInstrument kind={id} audio={audio} bpm={bpm} active={playing}
+                  keysSpace={viewport > 0 ? viewport - 8 - 16 - (horizontal ? 0 : tabsHeight + 10) - (error || takeStatus?.note ? 28 : 0) : undefined}
                   voice={id === 'strings' && soundState.prefs.choices.strings.voice !== 'piano' && soundState.prefs.choices.strings.voice !== 'drums'
                     ? soundState.prefs.choices.strings.voice : 'nylon'}
                   soundButton={<SoundButton slot={id} state={soundState} compact={width < 430} onPress={() => setSoundSlot(id)} />}
@@ -160,7 +172,7 @@ export function InstrumentsScreen() {
           );
         })}
       </ScrollView>
-      {active && showTake && take ? <Sheet visible title="Tomada MIDI" heightRatio={horizontal ? 0.64 : 0.38}
+      {active && showTake && take ? <Sheet visible title="Tomada" heightRatio={horizontal ? 0.64 : 0.38}
         onClose={() => setShowTake(false)}>
         <ScrollView contentContainerStyle={styles.takeSheet}>
           <InstrumentTakeCard showTitle={false} onStudio={() => {
@@ -173,7 +185,17 @@ export function InstrumentsScreen() {
         onClose={() => setSoundSlot(null)} onPreviewSynth={option => previewSynth(audio, option)} /> : null}
       {active && pieceLibrary !== null ? <Sheet visible title={`Som de ${DRUM_PIECES[pieceLibrary].name}`} heightRatio={horizontal ? 0.92 : 0.84}
         onClose={() => setPieceLibrary(null)}>
+        {drumNames[pieceLibrary] ? <View style={styles.pieceRestore}>
+          <Text numberOfLines={1} style={[styles.pieceSample, { color: theme.muted }]}>Agora: {drumNames[pieceLibrary]}</Text>
+          <ControlButton label={`Restaurar o som do kit em ${DRUM_PIECES[pieceLibrary].name}`} text="Restaurar som do kit" icon="refresh"
+            disabled={soundState.drumBusy} onPress={() => {
+              const piece = pieceLibrary;
+              setPieceLibrary(null);
+              void sounds.controller.resetDrumPiece(piece);
+            }} />
+        </View> : null}
         <LibraryPanel key={pieceLibrary} compact={horizontal} acervoOnly samplesOnly
+          initialQuery={PIECE_QUERIES[pieceLibrary]} initialType="sample"
           targets={[{ id: 'piece', label: DRUM_PIECES[pieceLibrary].name, accessibilityLabel: `Usar como ${DRUM_PIECES[pieceLibrary].name}` }]}
           onPick={track => {
             const piece = pieceLibrary;
@@ -183,8 +205,13 @@ export function InstrumentsScreen() {
       </Sheet> : null}
       {active && showTempo ? <Sheet visible title="Andamento" heightRatio={compact ? 0.74 : 0.42} onClose={() => setShowTempo(false)}>
         <View style={styles.tempo}>
-          <Text style={[styles.bpm, { color: theme.ink }]}>{bpm} BPM</Text>
-          <Fader label="Andamento" orientation="horizontal" value={bpm} min={45} max={180} onChange={value => setBpm(Math.round(value))} valueText={`${bpm} BPM`} />
+          <Text style={[styles.bpm, { color: theme.ink }]}>{tempoText}</Text>
+          <Fader label="Andamento" orientation="horizontal" value={bpm} min={TEMPO_MIN} max={TEMPO_MAX} onChange={value => setBpm(Math.round(value))} valueText={tempoText} />
+          <View style={styles.tempoActions}>
+            <ControlButton label="Diminuir um BPM" text="−1" disabled={bpm <= TEMPO_MIN} onPress={() => setBpm(Math.round(bpm) - 1)} />
+            <ControlButton label="Aumentar um BPM" text="+1" disabled={bpm >= TEMPO_MAX} onPress={() => setBpm(Math.round(bpm) + 1)} />
+          </View>
+          <Text style={[styles.error, { color: theme.muted }]}>O mesmo andamento vale para Pads, Estúdio e Código.</Text>
         </View>
       </Sheet> : null}
     </Screen>
@@ -247,7 +274,7 @@ export function InstrumentTakeCard({ onStudio, showTitle = true }: { onStudio?: 
           <ControlButton label={playingTake ? 'Parar tomada' : 'Tocar tomada'} icon={playingTake ? 'stop' : 'play'}
             onPress={playTake} active={playingTake} disabled={recording} />
           <ControlButton label={exportLabel} text={exportLabel} onPress={exportMidi} disabled={exporting} />
-          {onStudio ? <ControlButton label="Abrir tomada no Estúdio" icon="studio" onPress={onStudio} /> : null}
+          {onStudio ? <ControlButton label="Abrir tomada no Estúdio" icon="studio" text="Abrir no Estúdio" onPress={onStudio} /> : null}
         </View>
       </View>
       {takeError ? <Text selectable accessibilityLiveRegion="polite" style={[styles.error, { color: theme.danger }]}>{takeError}</Text> : null}
@@ -273,4 +300,8 @@ const styles = StyleSheet.create({
   takeText: { flexGrow: 1, flexBasis: 110, gap: 2 },
   takeActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   takeTitle: { fontSize: 15, fontWeight: '800' },
+  tempoActions: { flexDirection: 'row', gap: 6 },
+  pieceRestore: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingTop: 8 },
+  pieceSample: { flexGrow: 1, flexBasis: 140, fontSize: 13, fontWeight: '600' },
 });
+

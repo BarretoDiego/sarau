@@ -33,10 +33,12 @@ export function KeybedCase({ children, compact }: { children: ReactNode; compact
   );
 }
 
-export const KeycapArtwork = memo(function KeycapArtwork({ black, muted, lit, tonic, note, accent }: {
+export const KeycapArtwork = memo(function KeycapArtwork({ black, muted, lit, echo = false, tonic, note, accent }: {
   black: boolean;
   muted: boolean;
   lit: boolean;
+  /** Nota do acorde segurado em outra tecla: luz suave, sem afundar a tecla. */
+  echo?: boolean;
   tonic: boolean;
   note: string;
   accent: string;
@@ -53,6 +55,8 @@ export const KeycapArtwork = memo(function KeycapArtwork({ black, muted, lit, to
         <Image source={black ? EBONY : IVORY} contentFit="fill" style={StyleSheet.absoluteFill} />
         {active ? (
           <View style={[styles.contactLight, { backgroundColor: alpha(accent, black ? 0.38 : 0.29) }]} />
+        ) : echo && !muted ? (
+          <View style={[styles.contactLight, { backgroundColor: alpha(accent, black ? 0.24 : 0.16) }]} />
         ) : null}
         {muted ? <View style={[styles.damper, black && styles.darkDamper]} /> : null}
         <View style={[styles.label, black && styles.ebonyLabel]}>
@@ -61,6 +65,8 @@ export const KeycapArtwork = memo(function KeycapArtwork({ black, muted, lit, to
             accessible={false}
             maxFontSizeMultiplier={1.35}
             numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.7}
             style={[styles.note, black && styles.accidental, { color: textColor }]}
           >
             {note}

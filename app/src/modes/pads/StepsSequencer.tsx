@@ -1,16 +1,21 @@
-import { useEffect, useRef, type ComponentRef } from 'react';
+import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { ControlButton } from '../../ui/controls';
+import { formatTempo } from '../../config/tempo';
+import { ControlButton, Segmented } from '../../ui/controls';
 import { hapticSelection } from '../../vendor/vitrola/haptics';
 import { usePalette } from '../../vendor/vitrola/primitives';
 import type { PadAssignment } from './PadGrid';
 import { BANK_LABELS, type BankColors } from './pad-math';
-import { STEP_COUNT } from './step-pattern';
+import { STEP_COUNT, describeSteps, patternSummary } from './step-pattern';
 
 const PAD_TAB_WIDTH = 44;
 const STEP_GROUPS = [0, 4, 8, 12];
+const VIEWS = [{ id: 'pad', label: 'Um pad' }, { id: 'pattern', label: 'Padrão inteiro' }] as const;
+type View_ = typeof VIEWS[number]['id'];
+const OVERVIEW_LABEL = 64;
+const OVERVIEW_ROW = 30;
 
-export function StepsSequencer({ bank, pad, bpm, colors, rows, assignments, onPad, onStep, onSample, onPlay, onStop,
+export function StepsSequencer({ bank, pad, bpm, colors, rows, assignments, onPad, onStep, onStepAt, onSample, onPlay, onStop,
   currentStep, playing, canPlay, playbackError, demo, width }: {
   bank: number;
   pad: number;
@@ -20,6 +25,8 @@ export function StepsSequencer({ bank, pad, bpm, colors, rows, assignments, onPa
   assignments: Record<number, PadAssignment | undefined>;
   onPad: (pad: number) => void;
   onStep: (step: number) => void;
+  /** Marca/desmarca um passo de qualquer pad (visão do padrão inteiro). */
+  onStepAt: (pad: number, step: number) => void;
   onSample: () => void;
   onPlay: () => void;
   onStop: () => void;
@@ -31,6 +38,7 @@ export function StepsSequencer({ bank, pad, bpm, colors, rows, assignments, onPa
   width: number;
 }) {
   const theme = usePalette();
+  const [view, setView] = useState<View_>('pad');
   const rail = useRef<ComponentRef<typeof ScrollView>>(null);
   const row = rows[pad];
   const sample = assignments[pad];
@@ -42,20 +50,67 @@ export function StepsSequencer({ bank, pad, bpm, colors, rows, assignments, onPa
 
   useEffect(() => {
     rail.current?.scrollTo({ x: Math.max(0, (PAD_TAB_WIDTH + 4) * pad - (width - PAD_TAB_WIDTH) / 2), animated: false });
-  }, [pad, width]);
+  }, [pad, width, view]);
+  const summary = patternSummary(rows, index => Boolean(assignments[index]));
+  const cell = Math.max(12, Math.floor((width - 20 - OVERVIEW_LABEL - 6 - 3 * 4) / STEP_COUNT));
 
   return (
     <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
       <View style={styles.transport}>
         <View style={styles.track}>
-          <Text style={[styles.meta, { color: theme.muted }]}>Banco {BANK_LABELS[bank]} · {bpm.toFixed(1)} BPM</Text>
-          <Text numberOfLines={1} style={[styles.sample, { color: theme.ink }]}>{sample?.name ?? `Pad ${pad + 1} vazio`}</Text>
+          <Text style={[styles.meta, { color: theme.muted }]}>Banco {BANK_LABELS[bank]} · {formatTempo(bpm)}</Text>
+          <Text numberOfLines={1} style={[styles.sample, { color: theme.ink }]}>
+            {view === 'pattern' ? `${summary.filter(item => item.steps.length > 0).length} de 16 pads com passos` : sample?.name ?? `Pad ${pad + 1} vazio`}
+          </Text>
         </View>
-        {!sample ? <ControlButton label={`Escolher sample para o pad ${pad + 1}`} icon="plus" onPress={onSample} /> : null}
+        {!sample && view === 'pad' ? <ControlButton label={`Escolher sample para o pad ${pad + 1}`} icon="plus" onPress={onSample} /> : null}
         <ControlButton label={playing ? 'Parar sequência' : 'Tocar sequência'} text={playing ? 'Parar' : 'Tocar'}
           icon={playing ? 'stop' : 'play'} active={playing} primary={!playing} disabled={!canPlay && !playing}
           onPress={playing ? onStop : onPlay} />
       </View>
+      <Segmented label="Visão do sequenciador" options={VIEWS} value={view} onChange={setView} />
+      {view === 'pattern' ? (
+        <View style={styles.overview}>
+          {summary.map(item => {
+            const selected = item.pad === pad;
+            const name = assignments[item.pad]?.name;
+            return (
+              <View key={item.pad} style={[styles.overviewRow, selected && { backgroundColor: theme.elevated }]}>
+                <Pressable accessibilityRole="button" accessibilityState={{ selected }}
+                  accessibilityLabel={`Pad ${item.pad + 1}${name ? `, ${name}` : ', vazio'}: ${describeSteps(item.steps)}`}
+                  accessibilityHint="Abre os passos deste pad"
+                  onPress={() => { hapticSelection(); onPad(item.pad); setView('pad'); }}
+                  style={[styles.overviewLabel, { width: OVERVIEW_LABEL, borderColor: selected ? colors.lit : 'transparent' }]}>
+                  <Text style={[styles.number, { color: item.loaded ? theme.ink : theme.muted }]}>{String(item.pad + 1).padStart(2, '0')}</Text>
+                  <Text numberOfLines={1} style={[styles.overviewName, { color: theme.muted }]}>{name ?? '—'}</Text>
+                </Pressable>
+                {/* Os passos aqui são atalho visual; com leitor de tela, cada pad abre a visão "Um pad". */}
+                <View style={styles.overviewSteps} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+                  {STEP_GROUPS.map(start => (
+                    <View key={start} style={styles.overviewGroup}>
+                      {Array.from({ length: 4 }, (_, offset) => {
+                        const step = start + offset;
+                        const on = item.steps.includes(step);
+                        const current = currentStep === step;
+                        return (
+                          <Pressable key={step} hitSlop={{ top: 4, bottom: 4 }}
+                            onPress={() => { hapticSelection(); onStepAt(item.pad, step); }}
+                            style={[styles.overviewCell, {
+                              width: cell,
+                              backgroundColor: on ? colors.lit : current ? theme.elevated : theme.background,
+                              borderColor: current ? theme.ink : on ? colors.lit : theme.border,
+                              opacity: item.loaded || on ? 1 : 0.55,
+                            }]} />
+                        );
+                      })}
+                    </View>
+                  ))}
+                </View>
+              </View>
+            );
+          })}
+        </View>
+      ) : <>
       <ScrollView ref={rail} horizontal accessibilityRole="tablist" accessibilityLabel="Pads da sequência"
         showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rail}>
         {Array.from({ length: 16 }, (_, index) => {
@@ -98,6 +153,7 @@ export function StepsSequencer({ bank, pad, bpm, colors, rows, assignments, onPa
           </View>
         ))}
       </View>
+      </>}
       {status ? <Text accessibilityLiveRegion="polite" style={[styles.meta, { color: playbackError ? theme.danger : theme.muted }]}>
         {status}
       </Text> : null}
@@ -119,4 +175,12 @@ const styles = StyleSheet.create({
   stepGroup: { flexDirection: 'row', gap: 2 },
   step: { flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 8, borderCurve: 'continuous' },
   number: { fontSize: 12, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  overview: { gap: 2 },
+  overviewRow: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: OVERVIEW_ROW, borderRadius: 6 },
+  overviewLabel: { minHeight: OVERVIEW_ROW, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 4,
+    borderRadius: 6, borderWidth: 1 },
+  overviewName: { flex: 1, fontSize: 10, fontWeight: '600' },
+  overviewSteps: { flexDirection: 'row', gap: 4 },
+  overviewGroup: { flexDirection: 'row', gap: 1 },
+  overviewCell: { height: OVERVIEW_ROW - 8, borderRadius: 3, borderWidth: StyleSheet.hairlineWidth },
 });

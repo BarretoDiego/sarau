@@ -3,6 +3,7 @@ import * as SecureStore from 'expo-secure-store';
 import { useEngine } from '../engine';
 import type { CueRouting } from '../engine/types';
 import type { VelocityMode } from '../modes/pads/pad-math';
+import { DEFAULT_TEMPO, normalizeTempo } from './tempo';
 
 export type SarauSettings = {
   /** Faixa do fader de pitch (±8 %, ±16 %, ±50 %). */
@@ -16,6 +17,8 @@ export type SarauSettings = {
   /** Pads do lado esquerdo no celular em paisagem (canhoto). */
   padsOnLeft: boolean;
   padHaptics: boolean;
+  /** Andamento comum a Pads, Instrumentos, Estúdio e Código (o DJ é independente). */
+  tempo: number;
 };
 
 const DEFAULTS: SarauSettings = {
@@ -27,6 +30,7 @@ const DEFAULTS: SarauSettings = {
   velocityCurve: 1,
   padsOnLeft: true,
   padHaptics: true,
+  tempo: DEFAULT_TEMPO,
 };
 const KEY = 'sarau.settings.v1';
 type SettingsPatch = Partial<Omit<SarauSettings, 'cueRouting'>>;
@@ -50,9 +54,23 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   const request = useRef(0);
   const writes = useRef(Promise.resolve());
 
-  const persist = useCallback((next: SarauSettings) => {
+  const pendingWrite = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const write = useCallback((next: SarauSettings) => {
     writes.current = writes.current.then(() => SecureStore.setItemAsync(KEY, JSON.stringify(next))).catch(() => {});
   }, []);
+  // Arrastar o andamento muda o valor muitas vezes por segundo: grava só o último.
+  const persist = useCallback((next: SarauSettings) => {
+    clearTimeout(pendingWrite.current);
+    pendingWrite.current = setTimeout(() => {
+      pendingWrite.current = undefined;
+      write(next);
+    }, 250);
+  }, [write]);
+  useEffect(() => () => {
+    if (pendingWrite.current === undefined) return;
+    clearTimeout(pendingWrite.current);
+    write(stored.current);
+  }, [write]);
 
   const applyCueRouting = useCallback(async (route: CueRouting, restore = false) => {
     const id = ++request.current;
@@ -88,6 +106,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         ...saved,
         djSliderHaptics: typeof saved.djSliderHaptics === 'boolean' ? saved.djSliderHaptics : DEFAULTS.djSliderHaptics,
         djSliderSnap: typeof saved.djSliderSnap === 'boolean' ? saved.djSliderSnap : DEFAULTS.djSliderSnap,
+        tempo: normalizeTempo(saved.tempo),
         ...earlyEdits.current,
         cueRouting,
       };
@@ -110,6 +129,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     settings: { ...preferences, cueRouting: cueOutput.routing ?? DEFAULTS.cueRouting },
     cueOutput,
     update: (patch: SettingsPatch) => {
+      if (patch.tempo !== undefined) patch = { ...patch, tempo: normalizeTempo(patch.tempo, stored.current.tempo) };
       stored.current = { ...stored.current, ...patch };
       setPreferences(stored.current);
       if (loaded.current) persist(stored.current);
@@ -124,3 +144,13 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
 }
 
 export const useSettings = () => useContext(SettingsContext);
+
+/**
+ * Andamento comum (Pads, Instrumentos, Estúdio, Código), persistido nos Ajustes.
+ * `setTempo` limita a 30–300 BPM e arredonda para 0,1.
+ */
+export function useSharedTempo(): [number, (bpm: number) => void] {
+  const { settings, update } = useSettings();
+  const setTempo = useCallback((bpm: number) => update({ tempo: bpm }), [update]);
+  return [settings.tempo, setTempo];
+}

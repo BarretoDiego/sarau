@@ -12,7 +12,7 @@ import {
   InstrumentDownloadCancelled, blobCacheKey, type CacheIndexStore, type InstrumentCache, type InstrumentCacheClient,
 } from '../../library/instrument-cache.ts';
 import {
-  choiceId, defaultPrefs, optionChoice, parsePrefs, voicesToReset,
+  choiceId, defaultPrefs, instrumentDisplayName, optionChoice, parsePrefs, voicesToReset,
   type SoundChoice, type SoundOption, type SoundPrefs, type SoundSlot,
 } from './sound-catalog.ts';
 
@@ -79,6 +79,23 @@ export function previewZone(zones: readonly AcervoInstrumentZone[], drums: boole
   return [...zones].sort((a, b) => Math.abs(a.rootKey - targets[0]) - Math.abs(b.rootKey - targets[0]))[0] ?? null;
 }
 
+/** Escolhas salvas com o nome cru do arquivo (versões antigas) passam a usar o nome amigável. */
+function withDisplayNames(prefs: SoundPrefs, instruments: readonly AcervoInstrument[]): SoundPrefs {
+  let changed = false;
+  const choices = { ...prefs.choices };
+  for (const slot of SLOTS) {
+    const choice = choices[slot];
+    if (choice.source !== 'acervo') continue;
+    const instrument = instruments.find(item => item.itemId === choice.itemId);
+    const name = instrument ? instrumentDisplayName(instrument) : choice.name;
+    if (name !== choice.name) {
+      choices[slot] = { ...choice, name };
+      changed = true;
+    }
+  }
+  return changed ? { ...prefs, choices } : prefs;
+}
+
 export class SoundController {
   private state: SoundState;
   private readonly listeners = new Set<(state: SoundState) => void>();
@@ -122,7 +139,8 @@ export class SoundController {
     if (Array.isArray(instruments)) this.options.cache.observeCatalog(instruments);
     const items: Record<string, ItemStatus> = {};
     ready.forEach(itemId => { items[itemId] = { state: 'ready', fraction: 1 }; });
-    this.update({ loaded: true, prefs: parsePrefs(rawPrefs), instruments: Array.isArray(instruments) ? instruments : [], items });
+    const catalog = Array.isArray(instruments) ? instruments : [];
+    this.update({ loaded: true, prefs: withDisplayNames(parsePrefs(rawPrefs), catalog), instruments: catalog, items });
   }
 
   async refreshCatalog() {
@@ -133,7 +151,7 @@ export class SoundController {
       const instruments = await client.listInstruments();
       // Fingerprints novos: zonas em cache de um instrumento que mudou no servidor são buscadas de novo.
       this.options.cache.observeCatalog(instruments);
-      this.update({ instruments, catalog: 'ready' });
+      this.update({ instruments, catalog: 'ready', prefs: withDisplayNames(this.state.prefs, instruments) });
       void this.options.catalogStore.save(JSON.stringify(instruments)).catch(() => {});
     } catch (error) {
       this.update({ catalog: 'error', catalogError: errorText(error, 'Não foi possível listar os instrumentos do Acervo.') });
