@@ -1,8 +1,7 @@
 // Vendored from apps/discoteca/expo-client/src/ui/ambient.tsx — keep in sync until extracted to a shared package
 // Sarau change: AmbientGlow takes the palette as a prop (Vitrola reads it from its media library via
 // useAmbientPalette) and accepts a height, so a screen can paint a palette blended from two decks.
-import { Platform, StyleSheet, View, useColorScheme, useWindowDimensions } from 'react-native';
-import { diagonalEnd } from './gradient';
+import { StyleSheet, View, useColorScheme } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { hexToRgb, type ArtworkPalette } from './artwork-palette';
@@ -27,23 +26,14 @@ export function AmbientGlow({ palette, extendsUnderStatusBar = false, height = 4
   const insets = useSafeAreaInsets();
   const theme = usePalette();
   const light = useColorScheme() === 'light';
-  const { width } = useWindowDimensions();
   const [top, middle] = palette.hero;
-  const diagonal = diagonalEnd(width, height, Platform.OS === 'android');
   return (
     <View pointerEvents="none" style={[styles.glow, { height, top: extendsUnderStatusBar ? 0 : -insets.top }]}>
       <LinearGradient
         colors={[alpha(top, light ? 0.85 : 0.95), alpha(middle, light ? 0.45 : 0.5), alpha(theme.background, 0)]}
         locations={[0, 0.45, 1]}
-        style={StyleSheet.absoluteFill}
-      />
-      <LinearGradient
-        // Diagonal from the top-right corner; it must be fully transparent by the midpoint of the
-        // axis, otherwise the bottom-right corner keeps some color and the box edge shows as a seam.
-        colors={[alpha(palette.glow, light ? 0.14 : 0.24), alpha(palette.glow, 0)]}
-        locations={[0, 0.5]}
-        start={{ x: 1, y: 0 }}
-        end={diagonal}
+        start={{ x: 0.5, y: 0 }}
+        end={{ x: 0.5, y: 1 }}
         style={StyleSheet.absoluteFill}
       />
     </View>

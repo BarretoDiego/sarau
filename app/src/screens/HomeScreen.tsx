@@ -44,17 +44,23 @@ export function HomeScreen() {
   const engine = useEngine();
   const { width, height } = useFormFactor();
   const palette = usePaletteFor('sarau-studio-graphite');
-  const contentWidth = Math.max(0, Math.min(width - insets.left - insets.right - 32, 1050));
+  const usableWidth = width - insets.left - insets.right;
+  const usableHeight = height - insets.top - insets.bottom;
+  const spacious = usableWidth >= 760 && usableHeight >= 560;
+  const sideGutter = spacious ? 28 : 16;
+  const contentWidth = Math.max(0, Math.min(usableWidth - sideGutter * 2, spacious ? 1180 : 1050));
   const wide = contentWidth >= 630;
-  const sideWidth = wide ? Math.round(contentWidth * 0.42) : contentWidth;
+  const sideWidth = wide ? Math.round(contentWidth * (spacious ? 0.46 : 0.42)) : contentWidth;
   const tileWidth = Math.max(0, Math.floor((sideWidth - 12) / 2));
+  const sideTileHeight = spacious ? Math.min(360, Math.round(usableHeight * 0.44)) : wide ? 130 : 152;
+  const heroHeight = spacious ? sideTileHeight + 144 : wide ? Math.max(188, Math.min(239, usableHeight - 138)) : 224;
   const paired = Number(Boolean(library.vitrola)) + Number(Boolean(library.server));
 
   return (
-    <Screen palette={palette} glowHeight={260}>
+    <Screen palette={palette} glowHeight={spacious ? Math.round(usableHeight * 0.66) : 260}>
       <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={[styles.content, {
-        paddingTop: insets.top + 12, paddingBottom: insets.bottom + 20,
-        paddingLeft: insets.left + 16, paddingRight: insets.right + 16,
+        paddingTop: insets.top + (spacious ? 24 : 12), paddingBottom: insets.bottom + 20,
+        paddingLeft: insets.left + sideGutter, paddingRight: insets.right + sideGutter,
       }]}>
         <View style={[styles.header, { width: contentWidth }]}>
           <Text accessibilityRole="header" style={[styles.brand, { color: theme.ink }]}>Sarau</Text>
@@ -66,11 +72,11 @@ export function HomeScreen() {
         </View>
         <View style={[styles.modes, { width: contentWidth }, wide && styles.horizontal]}>
           <ModeTile mode={DJ} hero width={wide ? contentWidth - sideWidth - 12 : contentWidth}
-            height={wide ? Math.max(188, Math.min(239, height - insets.top - insets.bottom - 138)) : 224} onOpen={() => go('dj')} />
+            height={heroHeight} onOpen={() => go('dj')} />
           <View style={[styles.side, { width: sideWidth }]}>
             <View style={styles.horizontal}>
-              <ModeTile mode={PADS} width={tileWidth} height={wide ? 130 : 152} onOpen={() => go('pads')} />
-              <ModeTile mode={STUDIO} width={tileWidth} height={wide ? 130 : 152} onOpen={() => go('studio')} />
+              <ModeTile mode={PADS} width={tileWidth} height={sideTileHeight} onOpen={() => go('pads')} />
+              <ModeTile mode={STUDIO} width={tileWidth} height={sideTileHeight} onOpen={() => go('studio')} />
             </View>
             <Pressable accessibilityRole="button" accessibilityLabel="Código, padrões e editor de nós"
               onPress={() => { hapticSelection(); go('code'); }}
@@ -136,7 +142,7 @@ function ModeTile({ mode, width, height, hero, onOpen }: { mode: Mode; width: nu
   const animate = (value: number) => {
     if (!reducedMotion) press.value = withSpring(value, { damping: 17, stiffness: 260 });
   };
-  const artWidth = hero ? Math.min(420, width * 0.9) : width * 1.03;
+  const artWidth = hero ? Math.min(height >= 325 ? 560 : 420, width * 0.9) : width * 1.03;
   const artHeight = artWidth * 0.8;
   return (
     <Animated.View style={[styles.tileFrame, { width, minHeight: height }, surface]}>
@@ -147,7 +153,7 @@ function ModeTile({ mode, width, height, hero, onOpen }: { mode: Mode; width: nu
         <LinearGradient colors={mode.colors} start={{ x: 0.75, y: 0 }} end={{ x: 0.38, y: 1 }} style={StyleSheet.absoluteFill} />
         <Animated.View pointerEvents="none" importantForAccessibility="no-hide-descendants" style={[styles.art, {
           width: artWidth, height: artHeight, right: hero ? -artWidth * 0.035 : -artWidth * 0.03,
-          top: hero ? (height - artHeight) * 0.65 - 18 : -artHeight * 0.13,
+          top: hero ? (height - artHeight) * 0.65 - 18 : (height > artHeight * 1.25 ? height * 0.18 : -artHeight * 0.13),
         }, art]}>
           <Image source={mode.image} contentFit="contain" style={StyleSheet.absoluteFill} accessible={false} />
         </Animated.View>
