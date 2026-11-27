@@ -111,34 +111,38 @@ export function DrumInstrument({ audio, bpm, active, sampleNames, onChooseSample
 
   const transportControls = (
     <View style={[styles.transport, { backgroundColor: theme.surface, borderColor: theme.border }, compact && styles.compactTransport]}>
-      <View style={styles.transportInfo}>
-        <View style={styles.transportTitle}>
-          <SarauIcon name="waveform" size={18} color={compact ? '#DBC6FF' : theme.accent} />
-          <Text accessibilityRole="header" style={[styles.title, { color: compact ? '#F5EDE3' : theme.ink }]}>Ritmo</Text>
-          {transport.demo ? <Text style={[styles.caption, { color: compact ? '#C7C0CC' : theme.muted }]}>Sem áudio</Text> : null}
+      <View style={[styles.transportMain, { flexBasis: 220 + 64 * fontGrowth }]}>
+        <View style={[styles.transportInfo, { flexBasis: 84 + 40 * fontGrowth }]}>
+          <View style={styles.transportTitle}>
+            <SarauIcon name="waveform" size={18} color={compact ? '#DBC6FF' : theme.accent} />
+            <Text accessibilityRole="header" style={[styles.title, { color: compact ? '#F5EDE3' : theme.ink }]}>Ritmo</Text>
+            {transport.demo ? <Text style={[styles.caption, { color: compact ? '#C7C0CC' : theme.muted }]}>Sem áudio</Text> : null}
+          </View>
+          <View accessible accessibilityLabel={transport.step === null ? 'Compasso de 16 passos' : `Batida ${Math.floor(transport.step / 4) + 1} de 4`}
+            style={styles.steps}>
+            {[0, 4, 8, 12].map(first => (
+              <View key={first} style={styles.stepGroup}>
+                {Array.from({ length: DRUM_STEP_COUNT / 4 }, (_, index) => {
+                  const step = first + index;
+                  return <View key={step} style={[styles.tick, {
+                    backgroundColor: transport.step === step ? (compact ? '#DBC6FF' : theme.accent)
+                        : occupied.has(step) ? (compact ? '#9782B2' : alpha(theme.accent, 0.46))
+                        : compact ? '#526775' : theme.border,
+                  }]} />;
+                })}
+              </View>
+            ))}
+          </View>
         </View>
-        <View accessible accessibilityLabel={transport.step === null ? 'Compasso de 16 passos' : `Batida ${Math.floor(transport.step / 4) + 1} de 4`}
-          style={styles.steps}>
-          {[0, 4, 8, 12].map(first => (
-            <View key={first} style={styles.stepGroup}>
-              {Array.from({ length: DRUM_STEP_COUNT / 4 }, (_, index) => {
-                const step = first + index;
-                return <View key={step} style={[styles.tick, {
-                  backgroundColor: transport.step === step ? (compact ? '#DBC6FF' : theme.accent)
-                      : occupied.has(step) ? (compact ? '#9782B2' : alpha(theme.accent, 0.46))
-                      : compact ? '#526775' : theme.border,
-                }]} />;
-              })}
-            </View>
-          ))}
+        <View style={styles.transportActions}>
+          <ControlButton label="Configurar ritmo, execução e timbre da bateria" icon="mixer"
+            onPress={() => setShowPerformance(true)} />
+          <ControlButton label={transport.playing ? 'Parar ritmo' : 'Tocar ritmo'} text={transport.playing ? 'Parar' : 'Tocar'}
+            icon={transport.playing ? 'stop' : 'play'} primary={!transport.playing} active={transport.playing}
+            onPress={transport.playing ? transport.halt : transport.start} disabled={!transport.playing && (!pattern || !audio.enabled)} />
         </View>
       </View>
-      {soundButton}
-      <ControlButton label="Configurar ritmo, execução e timbre da bateria" icon="mixer"
-        onPress={() => setShowPerformance(true)} />
-      <ControlButton label={transport.playing ? 'Parar ritmo' : 'Tocar ritmo'} text={transport.playing ? 'Parar' : 'Tocar'}
-        icon={transport.playing ? 'stop' : 'play'} primary={!transport.playing} active={transport.playing}
-        onPress={transport.playing ? transport.halt : transport.start} disabled={!transport.playing && (!pattern || !audio.enabled)} />
+      {soundButton ? <View style={styles.transportSound}>{soundButton}</View> : null}
     </View>
   );
 
@@ -345,10 +349,13 @@ function DrumGrid({ placements, selected, active, intensityWidth, onPlacement }:
 
 const styles = StyleSheet.create({
   root: { gap: 10, minWidth: 0 },
-  transport: { flexDirection: 'row', alignItems: 'center', gap: 12, borderRadius: 14, borderCurve: 'continuous',
+  transport: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, borderRadius: 14, borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth, padding: 8, paddingLeft: 12 },
   compactTransport: { backgroundColor: 'transparent', borderWidth: 0, padding: 0, paddingLeft: 2, gap: 8 },
-  transportInfo: { flex: 1, minWidth: 0, gap: 5 },
+  transportMain: { flexDirection: 'row', flexWrap: 'wrap', flexGrow: 1, maxWidth: '100%', alignItems: 'center', gap: 8 },
+  transportInfo: { flexGrow: 1, gap: 5 },
+  transportActions: { flexDirection: 'row', flexWrap: 'wrap', maxWidth: '100%', gap: 6 },
+  transportSound: { maxWidth: '100%' },
   transportTitle: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
   title: { fontSize: 16, fontWeight: '700', letterSpacing: -0.22 },
   caption: { fontSize: 12, lineHeight: 16, fontWeight: '500' },

@@ -115,7 +115,8 @@ export function InstrumentsScreen() {
     <ControlButton label={`Ajustar andamento, ${tempoText}`} icon="metronome" text={tempoText}
       onPress={() => setShowTempo(true)} />
     <ControlButton label={recording ? 'Finalizar tomada' : 'Gravar tomada'} icon={recording ? 'stop' : 'record'}
-      text={header.recordText ? recording ? 'Finalizar' : 'Gravar' : undefined} color={theme.danger}
+      text={header.recordText ? recording ? 'Finalizar' : 'Gravar' : undefined}
+      style={header.recordText ? { minWidth: Math.ceil(48 + 55 * fontScale) } : undefined} color={theme.danger}
       disabled={kit !== 'ready' || playingTake || takeBusy} active={recording} onPress={() => toggleRecording(bpm)} />
     <ControlButton label={take ? `Tomada: ${take.notes.length} ${take.notes.length === 1 ? 'nota' : 'notas'}. Abrir para tocar, exportar ou levar ao Estúdio`
       : 'Tomada: nenhuma gravada ainda'} text="Tomada"
@@ -132,7 +133,7 @@ export function InstrumentsScreen() {
         {actions}
       </GlassSurface> : <TopBar title="Instrumentos" compact={horizontal}
         stackedActions={stackedActions}
-        subtitle={takeStatus?.short ?? (kit === 'demo' ? 'Demonstração sem áudio' : undefined)}
+        subtitle={kit === 'demo' ? 'Demonstração sem áudio' : undefined}
         right={actions} />}
       <ScrollView ref={instrumentScroll} keyboardShouldPersistTaps="handled" style={{ marginBottom: insets.bottom }}
         onLayout={event => setViewport(event.nativeEvent.layout.height)} contentContainerStyle={[styles.content, {
@@ -149,7 +150,6 @@ export function InstrumentsScreen() {
           {kit === 'failed' ? <ControlButton label="Tentar carregar os timbres novamente" text="Tentar novamente" onPress={prepare} /> : null}
         </View> : null}
         {error ? <Text accessibilityLiveRegion="polite" style={[styles.error, { color: theme.danger }]}>{error}</Text> : null}
-        {takeStatus?.note ? <Text accessibilityLiveRegion="polite" style={[styles.error, { color: theme.muted }]}>{takeStatus.note}</Text> : null}
         {INSTRUMENTS.map(({ id }) => {
           const visible = id === instrument;
           const playing = active && visible;
@@ -164,7 +164,7 @@ export function InstrumentsScreen() {
                   onChooseSample={piece => setPieceLibrary(piece)}
                   onResetSample={piece => void sounds.controller.resetDrumPiece(piece)} />
                 : <MelodicInstrument kind={id} audio={audio} bpm={bpm} active={playing}
-                  keysSpace={viewport > 0 ? viewport - 8 - 16 - (horizontal ? 0 : tabsHeight + 10) - (error || takeStatus?.note ? 28 : 0) : undefined}
+                  keysSpace={viewport > 0 ? viewport - 8 - 16 - (horizontal ? 0 : tabsHeight + 10) - (error ? 28 : 0) : undefined}
                   voice={id === 'strings' && soundState.prefs.choices.strings.voice !== 'piano' && soundState.prefs.choices.strings.voice !== 'drums'
                     ? soundState.prefs.choices.strings.voice : 'nylon'}
                   soundButton={<SoundButton slot={id} state={soundState} compact={width < 430} onPress={() => setSoundSlot(id)} />}
@@ -172,6 +172,9 @@ export function InstrumentsScreen() {
             </View>
           );
         })}
+        {takeStatus ? <Text accessibilityLiveRegion="polite" style={[styles.error, { color: theme.muted }]}>
+          {takeStatus.note ?? takeStatus.short}
+        </Text> : null}
       </ScrollView>
       {active && showTake && take ? <Sheet visible title="Tomada" heightRatio={horizontal ? 0.64 : 0.38}
         onClose={() => setShowTake(false)}>
