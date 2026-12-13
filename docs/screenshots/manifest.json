@@ -26,5 +26,33 @@
     "platform": "Desktop",
     "alt": "Linha do tempo multipista do Estúdio do Sarau com faixas de áudio importadas, metrônomo e mixer",
     "caption": "Estúdio multipista para arranjos, gravação de takes e exportação direto no motor de áudio em Rust."
+  },
+  {
+    "file": "codigo-padrao-ativo.png",
+    "feature": "Modo Código: editor e grafo de nós",
+    "platform": "Web (demonstração)",
+    "alt": "Modo Código do Sarau com um beat escrito em mini-notação no editor à esquerda e, à direita, o mesmo padrão como grafo de nós com fontes, controles, camadas e saída, com a cabeça de reprodução percorrendo os passos",
+    "caption": "O usuário escreve o padrão em código, vê o mesmo grafo de nós ao lado e aperta Tocar para ouvir e acompanhar cada passo em tempo real."
+  },
+  {
+    "file": "celular-codigo-nos.png",
+    "feature": "Editor de nós no celular",
+    "platform": "Celular (Expo Web)",
+    "alt": "Aba Nós do modo Código no celular com nós Fonte e Controle conectados por cabos e barras de passos animadas durante a reprodução do padrão",
+    "caption": "No celular, a aba Nós mostra o padrão como grafo editável, com botões para adicionar, organizar e ajustar nós enquanto o beat toca."
+  },
+  {
+    "file": "celular-violao.png",
+    "feature": "Violão com acordes da escala",
+    "platform": "Celular (Expo Web)",
+    "alt": "Instrumento Cordas no celular com a grade de acordes da escala de Dó maior, acorde Lám selecionado e violão de nylon com seis cordas para rasguear",
+    "caption": "Em Instrumentos, o usuário escolhe um acorde da escala e rasgueia ou dedilha as seis cordas do violão direto na tela."
+  },
+  {
+    "file": "celular-bateria.png",
+    "feature": "Bateria com kit e ritmo",
+    "platform": "Celular (Expo Web)",
+    "alt": "Instrumento Bateria no celular com sequência de passos tocando, kit de oito peças e grade de intensidade por complexidade para o bumbo",
+    "caption": "A aba Bateria monta o ritmo escolhendo cada peça do kit e a intensidade e complexidade na grade, com a sequência tocando no topo."
   }
 ]
