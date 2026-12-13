@@ -1,0 +1,88 @@
+name: Release Binaries (macOS, Windows, Linux)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: macos-arm64
+            os: macos-latest
+            ext: ""
+            archive: tar.gz
+          - target: linux-amd64
+            os: ubuntu-latest
+            ext: ""
+            archive: tar.gz
+          - target: windows-amd64
+            os: windows-latest
+            ext: ".exe"
+            archive: zip
+    steps:
+      - name: Checkout shared SelfStream Hub kits
+        uses: actions/checkout@v4
+        with:
+          repository: BarretoDiego/selfstream-hub
+          sparse-checkout: packages
+          path: hub
+      - name: Checkout app into workspace layout
+        uses: actions/checkout@v4
+        with:
+          path: hub/apps/sarau
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release binary
+        working-directory: hub/apps/sarau/server
+        shell: bash
+        run: |
+          cargo build --release
+          mkdir -p "$GITHUB_WORKSPACE/dist/sarau-${{ matrix.target }}"
+          cp "target/release/sarau-server${{ matrix.ext }}" "$GITHUB_WORKSPACE/dist/sarau-${{ matrix.target }}/sarau-server${{ matrix.ext }}"
+
+      - name: Package archive
+        working-directory: ${{ github.workspace }}/dist
+        shell: bash
+        run: |
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            7z a "sarau-${{ matrix.target }}.zip" "./sarau-${{ matrix.target }}/*"
+          else
+            tar -czf "sarau-${{ matrix.target }}.tar.gz" -C "sarau-${{ matrix.target }}" .
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sarau-${{ matrix.target }}
+          path: dist/sarau-${{ matrix.target }}.*
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        working-directory: artifacts
+        run: sha256sum * > SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
