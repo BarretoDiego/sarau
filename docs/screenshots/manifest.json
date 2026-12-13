@@ -1,0 +1,30 @@
+[
+  {
+    "file": "home-desktop.png",
+    "feature": "Início e escolha de modo",
+    "platform": "Desktop",
+    "alt": "Tela inicial do Sarau no macOS com acesso rápido aos modos DJ, Pads e Estúdio conectados ao Acervo",
+    "caption": "Tela inicial do Sarau com atalho direto para DJ, Pads/Sampler e Estúdio sobre o acervo do homelab."
+  },
+  {
+    "file": "dj-decks.png",
+    "feature": "Modo DJ com decks e mixer",
+    "platform": "Desktop",
+    "alt": "Interface de DJ do Sarau com dois decks, formas de onda, controles de pitch, EQ e crossfader",
+    "caption": "Decks sincronizados com formas de onda em tempo real, análise de BPM/tom e leitura direta da biblioteca do Vitrola."
+  },
+  {
+    "file": "pads-sampler.png",
+    "feature": "Modo Pads e sampler estilo MPC",
+    "platform": "Desktop",
+    "alt": "Grade de pads do Sarau carregada com samples WAV do Acervo e controles de volume e envelope",
+    "caption": "Sampler de 16 pads com baixa latência em Rust, bancos sincronizados pelo Acervo e gravação de loops."
+  },
+  {
+    "file": "studio-daw.png",
+    "feature": "Estúdio multipista (DAW)",
+    "platform": "Desktop",
+    "alt": "Linha do tempo multipista do Estúdio do Sarau com faixas de áudio importadas, metrônomo e mixer",
+    "caption": "Estúdio multipista para arranjos, gravação de takes e exportação direto no motor de áudio em Rust."
+  }
+]
